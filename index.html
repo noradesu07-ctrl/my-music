@@ -691,8 +691,14 @@ let pcImporting = false, pcImportCancel = false;
 const PC_MIME = { mp3:"audio/mpeg", m4a:"audio/mp4", aac:"audio/aac", wav:"audio/wav",
   flac:"audio/flac", ogg:"audio/ogg" };
 function pcImportBtnLabel(){
-  const b = $("pcImportBtn");
-  if (b) b.textContent = pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む";
+  document.querySelectorAll(".pcImportBtn").forEach(b =>
+    b.textContent = pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む");
+}
+function pcImportBtnHTML(){
+  return `<button class="pill pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>`;
+}
+function bindPcImport(c){
+  c.querySelectorAll(".pcImportBtn").forEach(b => b.onclick = importFromPC);
 }
 async function importFromPC(){
   if (pcImporting){ pcImportCancel = true; toast("止めるね…今の曲が終わったら止まるよ"); return; }
@@ -1256,8 +1262,9 @@ function render(){
     html = `<h1>${greet}${profileName ? "、" + esc(profileName) : ""}</h1>` +
       chipsHTML([["all", "すべて"], ["liked", "お気に入り"], ["added", "最近追加"], ["most", "よく聴く"]],
         homeFilter, "homefilter") +
-      (all.length ? body : `<div class="empty">まだ曲がないよ。<br>「＋ 曲を取り込む」からMP3/M4Aを選んでね。<br>同名の .lrc も一緒に選ぶと歌詞が付くよ。</div>`);
+      (all.length ? body : `<div class="empty">まだ曲がないよ。<br>「＋ 曲を取り込む」からMP3/M4Aを選んでね。<br>同名の .lrc も一緒に選ぶと歌詞が付くよ。<br><br>${pcImportBtnHTML()}</div>`);
     c.innerHTML = html;
+    bindPcImport(c);
     c.querySelectorAll("[data-homefilter]").forEach(b =>
       b.onclick = () => { homeFilter = b.dataset.homefilter; render(); });
     c.querySelectorAll("[data-shortcut]").forEach(b => b.onclick = () => {
@@ -1516,7 +1523,9 @@ function statsHTML(){
       <div><h1 style="margin:0">${esc(profileName)}</h1>
       <div class="sub">フォロー中 ${follows.length}アーティスト ・ プレイリスト ${playlists.length}個</div>
       <div class="toolbar"><button class="pill dark" id="editName">名前を変更</button>
-      <button class="pill" id="wrappedCardBtn">🎁 Wrappedカードを作る</button></div></div>
+      <button class="pill" id="wrappedCardBtn">🎁 Wrappedカードを作る</button></div>
+      <div class="toolbar">${pcImportBtnHTML()}
+      <button class="pill dark" id="settingsBtn">⚙️ 設定</button></div></div>
     </div>
     <div class="statCards">
       <div class="statCard"><div class="num">${tracks.length}</div><div class="sub">曲数</div></div>
@@ -1558,6 +1567,9 @@ function bindStats(c){
     if (name){ profileName = name; LS.set("profileName", name); render(); } };
   const wb = $("wrappedCardBtn");
   if (wb) wb.onclick = makeWrappedCard;
+  bindPcImport(c);
+  const sb = $("settingsBtn");
+  if (sb) sb.onclick = () => { view = "settings"; detail = null; render(); };
 }
 
 /* ---------- v4 設定 ---------- */
@@ -1592,7 +1604,7 @@ function settingsHTML(){
       <div class="desc">PCで pc-music-server.py を起動してから押してね。ZIP展開なしで1曲ずつ入る。
       iPhoneで http://&lt;PCのTailscale IP&gt;:8765/app を開いて、そっちから押すとアドレス入力なしで取り込めるよ</div></div></div>
     <div class="toolbar">
-      <button class="pill dark" id="pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>
+      <button class="pill dark pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>
     </div>
     <h2>データ</h2>
     <div class="setRow"><div><div class="lab">保存容量</div>
@@ -1629,7 +1641,7 @@ function bindSettings(c){
   c.querySelectorAll("[data-accent]").forEach(b => b.onclick = () => {
     settings.accent = b.dataset.accent; saveSettings(); applyAccent(); render(); });
   const bb = $("backupBtn2"); if (bb) bb.onclick = exportBackup;
-  const pcb = $("pcImportBtn"); if (pcb) pcb.onclick = importFromPC;
+  bindPcImport(c);
   if (navigator.storage && navigator.storage.estimate)
     navigator.storage.estimate().then(e => {
       const used = e.usage || 0, quota = e.quota || 0;
