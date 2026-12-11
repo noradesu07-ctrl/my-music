@@ -1,7 +1,6 @@
-const CACHE = "mymusic-v5";
+const CACHE = "mymusic-v6";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./rescue.html",
-  "./apple-touch-icon.png", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png",
   "https://cdnjs.cloudflare.com/ajax/libs/dexie/4.0.8/dexie.min.js",
   "https://cdn.jsdelivr.net/npm/jsmediatags@3.9.7/dist/jsmediatags.min.js",
   "https://cdn.jsdelivr.net/npm/embla-carousel@8.6.0/embla-carousel.umd.js",
