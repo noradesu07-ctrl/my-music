@@ -1,4 +1,4 @@
-const CACHE = "mymusic-v9";
+const CACHE = "mymusic-v10";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./rescue.html",
   "https://cdnjs.cloudflare.com/ajax/libs/dexie/4.0.8/dexie.min.js",
@@ -22,6 +22,9 @@ self.addEventListener("activate", e => {
 });
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
+  // PCサーバー等の外部取得（曲ファイル）はキャッシュしない（容量の二重消費防止）
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin && !ASSETS.includes(e.request.url)) return;
   e.respondWith(
     caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
       const copy = res.clone();

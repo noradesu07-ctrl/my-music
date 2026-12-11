@@ -652,6 +652,14 @@ async function expandZips(files){
   }
   return out;
 }
+function probeDuration(file){
+  return new Promise(res => {
+    const a = new Audio(); const u = URL.createObjectURL(file);
+    a.onloadedmetadata = () => { res(a.duration || 0); URL.revokeObjectURL(u); };
+    a.onerror = () => { res(0); URL.revokeObjectURL(u); };
+    a.src = u;
+  });
+}
 async function importFiles(files){
   files = await expandZips(files);
   const audioFiles = [], lyricFiles = new Map();
@@ -665,13 +673,8 @@ async function importFiles(files){
     let lrc = "";
     const lf = lyricFiles.get(fold(f.name.replace(/\.[^.]+$/, "")));
     if (lf) lrc = await lf.text();
-    const dur = await new Promise(res => {
-      const a = new Audio(); const u = URL.createObjectURL(f);
-      a.onloadedmetadata = () => { res(a.duration || 0); URL.revokeObjectURL(u); };
-      a.onerror = () => { res(0); URL.revokeObjectURL(u); };
-      a.src = u;
-    });
-    await db.tracks.add({ ...meta, blob: f, duration: dur, liked: 0, plays: 0,
+    const dur = await probeDuration(f);
+    await db.tracks.add({ ...meta, blob: f, filename: f.name, duration: dur, liked: 0, plays: 0,
       lastPlayed: 0, addedAt: Date.now(), offset: 0, lrc });
     added++;
   }
@@ -683,6 +686,99 @@ $("importBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = e => { importFiles([...e.target.files]); e.target.value = ""; };
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); importFiles([...e.dataTransfer.files]); });
+/* ---------- PCから直接取り込み ---------- */
+let pcImporting = false, pcImportCancel = false;
+const PC_MIME = { mp3:"audio/mpeg", m4a:"audio/mp4", aac:"audio/aac", wav:"audio/wav",
+  flac:"audio/flac", ogg:"audio/ogg" };
+function pcImportBtnLabel(){
+  const b = $("pcImportBtn");
+  if (b) b.textContent = pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む";
+}
+async function importFromPC(){
+  if (pcImporting){ pcImportCancel = true; toast("止めるね…今の曲が終わったら止まるよ"); return; }
+  const saved = localStorage.getItem("mymusic-pc-server") || "http://100.81.174.68:8765";
+  let server = prompt("PCサーバーのアドレスを入れてね\n（例: https://desktop-ej48qn2.○○.ts.net）", saved);
+  if (!server) return;
+  server = server.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(server)) server = "http://" + server;
+  localStorage.setItem("mymusic-pc-server", server);
+  const fileURL = path => server + "/files/" + path.split("/").map(encodeURIComponent).join("/");
+  const baseOf = path => path.split("/").pop() || path;
+  const stemOf = name => fold(name.replace(/\.[^.]+$/, ""));
+  pcImporting = true; pcImportCancel = false; pcImportBtnLabel();
+  let added = 0, skipped = 0, errors = 0;
+  try {
+    toast("PCに接続してる…");
+    let manifest;
+    try {
+      const res = await fetch(server + "/manifest.json", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      manifest = await res.json();
+    } catch (e) {
+      const mixed = location.protocol === "https:" && server.startsWith("http:");
+      alert("PCに接続できなかったよ。\n\n" +
+        (mixed
+          ? "このサイトはhttpsなので、httpのPCサーバーはSafariにブロックされる（混在コンテンツ）。\nPCで `tailscale serve --bg 8765` を実行して、表示される https://〜.ts.net のアドレスを入れてね。\n\n"
+          : "証明書の警告が出るアドレスだと接続できないことがあるよ。Tailscale Serveの https://〜.ts.net アドレスがおすすめ。\n\n") +
+        "・PCで pc-music-server.py が起動してるか\n・iPhoneとPCが同じWi-Fiか、両方Tailscaleがオンか\n・アドレスが合ってるか\nを確認してね。");
+      return;
+    }
+    const entries = Array.isArray(manifest.files) ? manifest.files : [];
+    const audioEntries = entries.filter(en => /\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(en.name || en.path || ""));
+    const lyricByDir = new Map(), lyricByBase = new Map();
+    for (const en of entries){
+      if (!/\.(lrc|txt)$/i.test(en.name || en.path || "")) continue;
+      const dir = (en.path || "").split("/").slice(0, -1).join("/");
+      lyricByDir.set(dir + "/" + stemOf(baseOf(en.path)), en);
+      if (!lyricByBase.has(stemOf(baseOf(en.path)))) lyricByBase.set(stemOf(baseOf(en.path)), en);
+    }
+    if (!audioEntries.length){ toast("PC側に取り込める曲がなかったよ"); return; }
+    await loadAll();
+    const knownFiles = new Set(tracks.map(t => fold(t.filename || "")).filter(Boolean));
+    const knownSongs = tracks.map(t => ({ key: fold(t.title) + "|" + fold(t.artist), dur: t.duration || 0 }));
+    for (let i = 0; i < audioEntries.length; i++){
+      if (pcImportCancel) break;
+      const en = audioEntries[i];
+      const name = en.name || baseOf(en.path);
+      toast("取り込み中 " + (i + 1) + "/" + audioEntries.length + "曲");
+      if (knownFiles.has(fold(name))){ skipped++; continue; }
+      try {
+        const res = await fetch(fileURL(en.path), { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const blob = await res.blob();
+        const ext = (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase();
+        const file = new File([blob], name, { type: PC_MIME[ext] || blob.type || "audio/mpeg" });
+        const meta = await readTags(file);
+        const dur = await probeDuration(file);
+        const key = fold(meta.title) + "|" + fold(meta.artist);
+        if (knownSongs.some(k => k.key === key && Math.abs(k.dur - dur) <= 2)){ skipped++; continue; }
+        let lrc = "";
+        const dir = (en.path || "").split("/").slice(0, -1).join("/");
+        const lf = lyricByDir.get(dir + "/" + stemOf(name)) || lyricByBase.get(stemOf(name));
+        if (lf){
+          try {
+            const lr = await fetch(fileURL(lf.path), { cache: "no-store" });
+            if (lr.ok) lrc = await lr.text();
+          } catch (e) { /* 歌詞だけ失敗しても曲は入れる */ }
+        }
+        await db.tracks.add({ ...meta, blob: file, filename: name, duration: dur,
+          liked: 0, plays: 0, lastPlayed: 0, addedAt: Date.now(), offset: 0, lrc });
+        knownFiles.add(fold(name));
+        knownSongs.push({ key, dur });
+        added++;
+      } catch (e) {
+        errors++;
+      }
+    }
+    await loadAll(); render();
+    toast((pcImportCancel ? "止めたよ。" : "終わったよ。") + added + "曲取り込み" +
+      (skipped ? "、" + skipped + "曲はもうあるから飛ばした" : "") +
+      (errors ? "、" + errors + "曲は失敗" : ""));
+  } finally {
+    pcImporting = false; pcImportCancel = false; pcImportBtnLabel();
+  }
+}
+
 
 /* ---------- 読み込み ---------- */
 async function loadAll(){
@@ -1489,6 +1585,13 @@ function settingsHTML(){
       <div class="accentDots">${["#1db954","#e8115b","#7358ff","#2e77d0","#ffcc00","#e13300"].map(col =>
         `<button class="accentDot ${settings.accent === col ? "on" : ""}" data-accent="${col}"
           style="background:${col}" aria-label="${col}"></button>`).join("")}</div></div>
+    <h2>PCから取り込む</h2>
+    <div class="setRow"><div><div class="lab">PCの曲を直接取り込む</div>
+      <div class="desc">PCで pc-music-server.py を起動してから押してね。ZIP展開なしで1曲ずつ入る。
+      このサイトはhttpsなので、PC側は Tailscale Serve の https://〜.ts.net アドレスがおすすめ（httpだとSafariにブロックされる）</div></div></div>
+    <div class="toolbar">
+      <button class="pill dark" id="pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>
+    </div>
     <h2>データ</h2>
     <div class="setRow"><div><div class="lab">保存容量</div>
       <div class="desc" id="storageDesc">計算中…</div>
@@ -1524,6 +1627,7 @@ function bindSettings(c){
   c.querySelectorAll("[data-accent]").forEach(b => b.onclick = () => {
     settings.accent = b.dataset.accent; saveSettings(); applyAccent(); render(); });
   const bb = $("backupBtn2"); if (bb) bb.onclick = exportBackup;
+  const pcb = $("pcImportBtn"); if (pcb) pcb.onclick = importFromPC;
   if (navigator.storage && navigator.storage.estimate)
     navigator.storage.estimate().then(e => {
       const used = e.usage || 0, quota = e.quota || 0;
