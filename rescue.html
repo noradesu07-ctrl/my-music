@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyMusic 救済</title>
+<style>
+  body{font-family:sans-serif;background:#111;color:#fff;padding:32px 20px;text-align:center}
+  button{font-size:17px;padding:14px 28px;border-radius:999px;border:none;
+    background:#1db954;color:#000;font-weight:700}
+  p{color:#aaa;line-height:1.7}
+</style>
+</head>
+<body>
+<h1>MyMusic 救済ページ</h1>
+<p>画面が古いまま固まったら、下のボタンを押してね。<br>曲のライブラリは消えないよ。</p>
+<button id="fix">キャッシュを消して開き直す</button>
+<script>
+document.getElementById("fix").onclick = async () => {
+  if ("serviceWorker" in navigator){
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map(r => r.unregister()));
+  }
+  if (window.caches){
+    const keys = await caches.keys();
+    await Promise.all(keys.map(k => caches.delete(k)));
+  }
+  location.href = "./index.html?rescued=" + Date.now();
+};
+</script>
+</body>
+</html>

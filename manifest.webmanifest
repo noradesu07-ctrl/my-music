@@ -1,7 +1,7 @@
 {
   "name": "MyMusic",
   "short_name": "MyMusic",
-  "description": "自分の曲を聴くための音楽プレイヤー",
+  "description": "自分の曲をSpotify風に聴くプレイヤー",
   "lang": "ja",
   "start_url": "./index.html",
   "scope": "./",
