@@ -127,6 +127,18 @@ h2{font-size:21px;margin:26px 0 12px}
 .toolbar{display:flex;gap:10px;align-items:center;margin:14px 0;flex-wrap:wrap}
 select{background:var(--panel2);color:#fff;border:1px solid #333;border-radius:999px;padding:8px 12px}
 .empty{color:var(--sub);text-align:center;padding:60px 20px;line-height:1.8}
+.pcImportCard{max-width:560px;margin:0 auto}
+.pcImportSteps{color:var(--sub);line-height:1.9;padding-left:22px;margin:10px 0 22px}
+.pcImportLabel{display:block;font-weight:700;margin:0 0 8px}
+#pcImportAddress{width:100%;box-sizing:border-box;background:var(--panel2);border:1px solid #333;
+  color:#fff;border-radius:12px;padding:14px 16px;font-size:16px;outline:none}
+#pcImportAddress:focus{border-color:var(--accent)}
+#pcImportStart{width:100%;margin-top:16px;padding:16px;font-size:17px;border-radius:999px;
+  background:var(--accent);color:#000;font-weight:800}
+#pcImportStart:disabled{opacity:.45}
+#pcImportCancel{width:100%;margin-top:10px;padding:14px;font-size:16px}
+#pcImportProgress{margin-top:18px;color:var(--sub);line-height:1.8;min-height:28px;
+  white-space:pre-wrap;word-break:break-word}
 .eq{display:inline-flex;gap:2px;align-items:flex-end;height:12px;margin-right:6px}
 .eq i{width:3px;background:var(--accent);border-radius:1px;animation:eqb .9s ease-in-out infinite}
 .eq i:nth-child(2){animation-delay:.25s}.eq i:nth-child(3){animation-delay:.5s}
@@ -688,25 +700,77 @@ document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); importFiles([...e.dataTransfer.files]); });
 /* ---------- PCから直接取り込み ---------- */
 let pcImporting = false, pcImportCancel = false;
+let pcImportProgressText = "";
 const PC_MIME = { mp3:"audio/mpeg", m4a:"audio/mp4", aac:"audio/aac", wav:"audio/wav",
   flac:"audio/flac", ogg:"audio/ogg" };
+function pcServerDefault(){
+  const fromPC = location.hostname !== "noradesu07-ctrl.github.io";
+  return fromPC ? location.origin
+    : (localStorage.getItem("mymusic-pc-server") || "");
+}
+function setPcProgress(msg){
+  pcImportProgressText = msg;
+  const el = $("pcImportProgress");
+  if (el) el.textContent = msg;
+}
 function pcImportBtnLabel(){
-  document.querySelectorAll(".pcImportBtn").forEach(b =>
-    b.textContent = pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む");
+  const start = $("pcImportStart"), cancel = $("pcImportCancel");
+  if (start){
+    start.disabled = pcImporting;
+    start.textContent = pcImporting ? "取り込み中…" : "取り込みを始める";
+  }
+  if (cancel) cancel.style.display = pcImporting ? "" : "none";
 }
 function pcImportBtnHTML(){
-  return `<button class="pill pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>`;
+  return `<button class="pill pcImportBtn">🖥 PCから取り込む</button>`;
 }
 function bindPcImport(c){
-  c.querySelectorAll(".pcImportBtn").forEach(b => b.onclick = importFromPC);
+  c.querySelectorAll(".pcImportBtn").forEach(b => b.onclick = () => {
+    view = "pcimport"; detail = null; render();
+  });
 }
-async function importFromPC(){
-  if (pcImporting){ pcImportCancel = true; toast("止めるね…今の曲が終わったら止まるよ"); return; }
-  const fromPC = location.hostname !== "noradesu07-ctrl.github.io";
-  const saved = fromPC ? location.origin
-    : (localStorage.getItem("mymusic-pc-server") || "http://100.81.174.68:8765");
-  let server = prompt("PCサーバーのアドレスを入れてね\n（PCから開いてる場合はそのままでOK）", saved);
-  if (!server) return;
+function pcImportHTML(){
+  return `<div class="pcImportCard">
+    <button class="pill dark" id="pcImportBack">← 戻る</button>
+    <h1>PCから取り込む</h1>
+    <ol class="pcImportSteps">
+      <li>PC側でサーバーを起動する</li>
+      <li>表示されたアドレスを下に貼り付ける</li>
+      <li>「取り込みを始める」を押す（1曲ずつ入るから、途中で止めても続きから再開できるよ）</li>
+    </ol>
+    <label class="pcImportLabel" for="pcImportAddress">PCサーバーのアドレス</label>
+    <input id="pcImportAddress" type="url" inputmode="url" autocomplete="off"
+      autocapitalize="off" autocorrect="off" spellcheck="false"
+      placeholder="https://..." value="${esc(pcServerDefault())}">
+    <button id="pcImportStart" ${pcImporting ? "disabled" : ""}>${pcImporting ? "取り込み中…" : "取り込みを始める"}</button>
+    <button class="pill dark" id="pcImportCancel" style="display:${pcImporting ? "" : "none"}">⏹ 取り込みを止める</button>
+    <div id="pcImportProgress" aria-live="polite">${esc(pcImportProgressText)}</div>
+  </div>`;
+}
+function bindPcImportView(c){
+  const back = $("pcImportBack");
+  if (back) back.onclick = () => { view = "home"; detail = null; render(); };
+  const input = $("pcImportAddress"), start = $("pcImportStart"), cancel = $("pcImportCancel");
+  if (start) start.onclick = () => importFromPC(input ? input.value : "");
+  if (input) input.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !pcImporting) importFromPC(input.value);
+  });
+  if (cancel) cancel.onclick = () => importFromPC();
+}
+async function importFromPC(addressOverride){
+  if (pcImporting){
+    pcImportCancel = true;
+    setPcProgress("止めるね…今の曲が終わったら止まるよ");
+    toast("止めるね…今の曲が終わったら止まるよ");
+    return;
+  }
+  let server = addressOverride != null ? String(addressOverride)
+    : prompt("PCサーバーのアドレスを入れてね\n（PCから開いてる場合はそのままでOK）",
+        pcServerDefault() || "http://100.81.174.68:8765");
+  if (!server || !server.trim()){
+    if (addressOverride != null) setPcProgress("アドレスを入れてね");
+    return;
+  }
   server = server.trim().replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(server)) server = "http://" + server;
   localStorage.setItem("mymusic-pc-server", server);
@@ -716,6 +780,7 @@ async function importFromPC(){
   pcImporting = true; pcImportCancel = false; pcImportBtnLabel();
   let added = 0, skipped = 0, errors = 0;
   try {
+    setPcProgress("PCに接続してる…");
     toast("PCに接続してる…");
     let manifest;
     try {
@@ -723,6 +788,7 @@ async function importFromPC(){
       if (!res.ok) throw new Error("HTTP " + res.status);
       manifest = await res.json();
     } catch (e) {
+      setPcProgress("PCに接続できなかったよ。アドレスとPC側のサーバーを確認してね。");
       const mixed = location.protocol === "https:" && server.startsWith("http:");
       alert("PCに接続できなかったよ。\n\n" +
         (mixed
@@ -740,7 +806,7 @@ async function importFromPC(){
       lyricByDir.set(dir + "/" + stemOf(baseOf(en.path)), en);
       if (!lyricByBase.has(stemOf(baseOf(en.path)))) lyricByBase.set(stemOf(baseOf(en.path)), en);
     }
-    if (!audioEntries.length){ toast("PC側に取り込める曲がなかったよ"); return; }
+    if (!audioEntries.length){ setPcProgress("PC側に取り込める曲がなかったよ"); toast("PC側に取り込める曲がなかったよ"); return; }
     await loadAll();
     const knownFiles = new Set(tracks.map(t => fold(t.filename || "")).filter(Boolean));
     const knownSongs = tracks.map(t => ({ key: fold(t.title) + "|" + fold(t.artist), dur: t.duration || 0 }));
@@ -748,6 +814,7 @@ async function importFromPC(){
       if (pcImportCancel) break;
       const en = audioEntries[i];
       const name = en.name || baseOf(en.path);
+      setPcProgress("取り込み中 " + (i + 1) + "/" + audioEntries.length + "曲\n" + name);
       toast("取り込み中 " + (i + 1) + "/" + audioEntries.length + "曲");
       if (knownFiles.has(fold(name))){ skipped++; continue; }
       try {
@@ -778,10 +845,13 @@ async function importFromPC(){
         errors++;
       }
     }
-    await loadAll(); render();
-    toast((pcImportCancel ? "止めたよ。" : "終わったよ。") + added + "曲取り込み" +
+    const resultMsg = (pcImportCancel ? "止めたよ。" : "終わったよ。") + added + "曲取り込み" +
       (skipped ? "、" + skipped + "曲はもうあるから飛ばした" : "") +
-      (errors ? "、" + errors + "曲は失敗" : ""));
+      (errors ? "、" + errors + "曲は失敗" : "");
+    pcImportProgressText = resultMsg;
+    await loadAll(); render();
+    setPcProgress(resultMsg);
+    toast(resultMsg);
   } finally {
     pcImporting = false; pcImportCancel = false; pcImportBtnLabel();
   }
@@ -1281,6 +1351,9 @@ function render(){
   } else if (view === "stats"){
     c.innerHTML = statsHTML();
     bindStats(c);
+  } else if (view === "pcimport"){
+    c.innerHTML = pcImportHTML();
+    bindPcImportView(c);
   } else if (view === "settings"){
     c.innerHTML = settingsHTML();
     bindSettings(c);
@@ -1604,7 +1677,7 @@ function settingsHTML(){
       <div class="desc">PCで pc-music-server.py を起動してから押してね。ZIP展開なしで1曲ずつ入る。
       iPhoneで http://&lt;PCのTailscale IP&gt;:8765/app を開いて、そっちから押すとアドレス入力なしで取り込めるよ</div></div></div>
     <div class="toolbar">
-      <button class="pill dark pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>
+      <button class="pill dark pcImportBtn">🖥 PCから取り込む</button>
     </div>
     <h2>データ</h2>
     <div class="setRow"><div><div class="lab">保存容量</div>
