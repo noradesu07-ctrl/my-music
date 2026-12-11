@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MyMusic</title>
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#121212">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -20,11 +20,12 @@
 <script src="https://unpkg.com/colorthief@3.5.0/dist/umd/color-thief.global.js"></script>
 <style>
 :root{
-  --bg:#000;--panel:#121212;--panel2:#1a1a1a;--hover:#232323;--text:#fff;--sub:#b3b3b3;
+  --bg:#121212;--panel:#121212;--panel2:#1a1a1a;--hover:#232323;--text:#fff;--sub:#b3b3b3;
   --accent:#1db954;--grad:linear-gradient(180deg,#2a2a2a,#121212 320px);--ambient:none;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{height:100%}
+html,body{height:100%;height:100dvh;background:#121212}
+@media (display-mode:standalone),(display-mode:fullscreen){html,body,#app{height:100vh}}
 body{margin:0;background:var(--bg);color:var(--text);
   font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;overscroll-behavior:none}
 button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;
@@ -45,7 +46,7 @@ img.loaded{opacity:1}
 #main{flex:1;background:var(--panel);border-radius:12px;margin:8px 8px 0 0;overflow-y:auto;
   -webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:smooth}
 #topbar{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center;
-  padding:14px 20px;background:rgba(18,18,18,.72);backdrop-filter:blur(16px) saturate(1.5);
+  padding:calc(14px + env(safe-area-inset-top)) 20px 14px;background:#121212;backdrop-filter:blur(16px) saturate(1.5);
   -webkit-backdrop-filter:blur(16px) saturate(1.5)}
 #search{flex:1;max-width:420px;background:var(--panel2);border:1px solid #333;color:#fff;
   border-radius:999px;padding:10px 16px;font-size:15px;outline:none}
@@ -195,7 +196,7 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
   #barRight .ctl:not(#playBtn2){display:none}
   #tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:60;
     padding:6px 8px calc(6px + env(safe-area-inset-bottom));
-    background:rgba(18,18,20,.82);backdrop-filter:blur(18px) saturate(1.6);
+    background:#121212;backdrop-filter:blur(18px) saturate(1.6);
     -webkit-backdrop-filter:blur(18px) saturate(1.6)}
   #tabs button{flex:1;color:var(--sub);font-size:11px;font-weight:700;padding:6px 0;border-radius:10px}
   #tabs button.on{color:#fff}
@@ -279,6 +280,23 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
 .enhanceRow img,.enhanceRow .noimg{width:48px;height:48px;border-radius:6px;object-fit:cover;
   background:#333;display:flex;align-items:center;justify-content:center;flex:none}
 .enhanceRow .collage{width:48px;height:48px;flex:none;border-radius:6px}
+
+/* ===== iOSホーム画面追加バナー（黒帯対策） ===== */
+#installBanner{position:fixed;left:12px;right:12px;z-index:120;
+  bottom:calc(150px + env(safe-area-inset-bottom));
+  background:rgba(34,34,38,.94);backdrop-filter:blur(20px) saturate(1.6);
+  -webkit-backdrop-filter:blur(20px) saturate(1.6);
+  border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:16px 18px;
+  box-shadow:0 16px 40px rgba(0,0,0,.5);
+  transform:translateY(24px);opacity:0;pointer-events:none;
+  transition:transform .35s cubic-bezier(.22,.9,.3,1),opacity .3s ease}
+#installBanner.show{transform:none;opacity:1;pointer-events:auto}
+#installBanner h3{margin:0 32px 8px 0;font-size:16px}
+#installBanner ol{margin:0;padding-left:20px;color:var(--sub);font-size:14px;line-height:1.8}
+#installBanner b{color:#fff}
+#installClose{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;
+  background:rgba(255,255,255,.1);color:#fff;font-size:15px;line-height:1}
+@media(min-width:761px){#installBanner{display:none}}
 </style>
 </head>
 <body class="paused">
@@ -389,6 +407,16 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
   <div id="lyricsBox" hidden></div>
 </div>
 
+<div id="installBanner" role="dialog" aria-label="ホーム画面に追加">
+  <button id="installClose" aria-label="閉じる">✕</button>
+  <h3>アプリみたいに全画面で使うには</h3>
+  <ol>
+    <li>Safariの<b>共有ボタン</b>（□に↑）をタップ</li>
+    <li><b>「ホーム画面に追加」</b>を選ぶ</li>
+    <li>ホーム画面の<b>MyMusicアイコン</b>から開く</li>
+  </ol>
+  <div class="sub" style="margin-top:6px">上下の黒い帯（アドレスバー）が消えて、本物のアプリみたいになるよ。</div>
+</div>
 <div id="ctxBack"></div>
 <div id="ctxMenu"></div>
 <div id="toast"></div>
@@ -2082,6 +2110,29 @@ document.addEventListener("keydown", e => {
 /* ---------- 起動 ---------- */
 if ("serviceWorker" in navigator && location.protocol.startsWith("http"))
   navigator.serviceWorker.register("sw.js").catch(() => {});
+
+/* ---------- iOSホーム画面追加バナー ---------- */
+(function(){
+  try{
+    var ua = navigator.userAgent || "";
+    var isIOS = /iPhone|iPad|iPod/.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var standalone = window.matchMedia("(display-mode: standalone)").matches ||
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.navigator.standalone === true;
+    if (!isIOS || standalone) return;
+    var key = "mymusic-install-dismissed";
+    var dismissedAt = parseInt(localStorage.getItem(key) || "0", 10);
+    if (dismissedAt && Date.now() - dismissedAt < 7 * 24 * 60 * 60 * 1000) return;
+    var banner = $("installBanner");
+    if (!banner) return;
+    setTimeout(function(){ banner.classList.add("show"); }, 1200);
+    $("installClose").onclick = function(){
+      banner.classList.remove("show");
+      try{ localStorage.setItem(key, String(Date.now())); }catch(e){}
+    };
+  }catch(e){}
+})();
 loadAll().then(render);
 </script>
 </body>

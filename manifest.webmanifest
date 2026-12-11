@@ -1,15 +1,43 @@
 {
-  "name": "MyMusic",
-  "short_name": "MyMusic",
+  "background_color": "#121212",
   "description": "自分の曲をSpotify風に聴くプレイヤー",
-  "lang": "ja",
-  "start_url": "./index.html",
-  "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
   "icons": [
-    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
-  ]
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icon-maskable-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "id": "./",
+  "lang": "ja",
+  "name": "MyMusic",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "MyMusic",
+  "start_url": "./",
+  "theme_color": "#121212"
 }
