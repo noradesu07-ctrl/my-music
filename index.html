@@ -45,6 +45,7 @@
 <script src="https://cdn.jsdelivr.net/npm/fuse.js@7.5.0/dist/fuse.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/animejs@4.4.1/dist/bundles/anime.umd.min.js"></script>
 <script src="https://unpkg.com/colorthief@3.5.0/dist/umd/color-thief.global.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
 :root{
   --bg:#121212;--panel:#121212;--panel2:#1a1a1a;--hover:#232323;--text:#fff;--sub:#b3b3b3;
@@ -417,7 +418,7 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
     <div id="topbar">
       <input id="search" type="search" placeholder="曲・アーティストを検索">
       <button class="pill" id="importBtn">＋ 曲を取り込む</button>
-      <input type="file" id="fileInput" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.lrc,.txt" multiple hidden>
+      <input type="file" id="fileInput" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.lrc,.txt,.zip,application/zip" multiple hidden>
     </div>
     <div id="content"></div>
   </main>
@@ -626,7 +627,33 @@ function readTags(file){
     });
   });
 }
+async function expandZips(files){
+  const out = [];
+  const types = { mp3:"audio/mpeg", m4a:"audio/mp4", aac:"audio/aac", wav:"audio/wav",
+    flac:"audio/flac", ogg:"audio/ogg", lrc:"text/plain", txt:"text/plain" };
+  for (const f of files){
+    if (!/\.zip$/i.test(f.name) && f.type !== "application/zip"){ out.push(f); continue; }
+    if (typeof JSZip === "undefined"){ toast("ZIP読み込みの準備ができてないよ。少し待って再読み込みしてね"); continue; }
+    toast("ZIPを展開してる…");
+    try {
+      const zip = await JSZip.loadAsync(f);
+      for (const entry of Object.values(zip.files)){
+        if (entry.dir) continue;
+        const base = entry.name.split("/").pop();
+        if (!base || base.startsWith(".") || entry.name.includes("__MACOSX/")) continue;
+        const ext = (base.match(/\.([^.]+)$/) || [])[1]?.toLowerCase();
+        if (!types[ext]) continue;
+        const blob = await entry.async("blob");
+        out.push(new File([blob], base, { type: types[ext] }));
+      }
+    } catch (e) {
+      toast("ZIPを開けなかったよ（" + f.name + "）");
+    }
+  }
+  return out;
+}
 async function importFiles(files){
+  files = await expandZips(files);
   const audioFiles = [], lyricFiles = new Map();
   for (const f of files){
     if (/\.(lrc|txt)$/i.test(f.name)) lyricFiles.set(fold(f.name.replace(/\.[^.]+$/, "")), f);

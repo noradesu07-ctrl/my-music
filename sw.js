@@ -1,4 +1,4 @@
-const CACHE = "mymusic-v8";
+const CACHE = "mymusic-v9";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./rescue.html",
   "https://cdnjs.cloudflare.com/ajax/libs/dexie/4.0.8/dexie.min.js",
@@ -7,7 +7,8 @@ const ASSETS = [
   "https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.7/Sortable.min.js",
   "https://cdn.jsdelivr.net/npm/fuse.js@7.5.0/dist/fuse.min.js",
   "https://cdn.jsdelivr.net/npm/animejs@4.4.1/dist/bundles/anime.umd.min.js",
-  "https://unpkg.com/colorthief@3.5.0/dist/umd/color-thief.global.js"
+  "https://unpkg.com/colorthief@3.5.0/dist/umd/color-thief.global.js",
+  "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"
 ];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE)
