@@ -696,8 +696,10 @@ function pcImportBtnLabel(){
 }
 async function importFromPC(){
   if (pcImporting){ pcImportCancel = true; toast("止めるね…今の曲が終わったら止まるよ"); return; }
-  const saved = localStorage.getItem("mymusic-pc-server") || "http://100.81.174.68:8765";
-  let server = prompt("PCサーバーのアドレスを入れてね\n（例: https://desktop-ej48qn2.○○.ts.net）", saved);
+  const fromPC = location.hostname !== "noradesu07-ctrl.github.io";
+  const saved = fromPC ? location.origin
+    : (localStorage.getItem("mymusic-pc-server") || "http://100.81.174.68:8765");
+  let server = prompt("PCサーバーのアドレスを入れてね\n（PCから開いてる場合はそのままでOK）", saved);
   if (!server) return;
   server = server.trim().replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(server)) server = "http://" + server;
@@ -718,8 +720,8 @@ async function importFromPC(){
       const mixed = location.protocol === "https:" && server.startsWith("http:");
       alert("PCに接続できなかったよ。\n\n" +
         (mixed
-          ? "このサイトはhttpsなので、httpのPCサーバーはSafariにブロックされる（混在コンテンツ）。\nPCで `tailscale serve --bg 8765` を実行して、表示される https://〜.ts.net のアドレスを入れてね。\n\n"
-          : "証明書の警告が出るアドレスだと接続できないことがあるよ。Tailscale Serveの https://〜.ts.net アドレスがおすすめ。\n\n") +
+          ? "このサイトはhttpsなので、httpのPCサーバーはSafariにブロックされる（混在コンテンツ）。\niPhoneのSafariで http://<PCのTailscale IP>:8765/app を開いて、そっちのMyMusicから取り込んでね。\n\n"
+          : "アドレスが合ってるか、PCのサーバーが起動してるか確認してね。\n\n") +
         "・PCで pc-music-server.py が起動してるか\n・iPhoneとPCが同じWi-Fiか、両方Tailscaleがオンか\n・アドレスが合ってるか\nを確認してね。");
       return;
     }
@@ -1588,7 +1590,7 @@ function settingsHTML(){
     <h2>PCから取り込む</h2>
     <div class="setRow"><div><div class="lab">PCの曲を直接取り込む</div>
       <div class="desc">PCで pc-music-server.py を起動してから押してね。ZIP展開なしで1曲ずつ入る。
-      このサイトはhttpsなので、PC側は Tailscale Serve の https://〜.ts.net アドレスがおすすめ（httpだとSafariにブロックされる）</div></div></div>
+      iPhoneで http://&lt;PCのTailscale IP&gt;:8765/app を開いて、そっちから押すとアドレス入力なしで取り込めるよ</div></div></div>
     <div class="toolbar">
       <button class="pill dark" id="pcImportBtn">${pcImporting ? "⏹ 取り込みを止める" : "🖥 PCから取り込む"}</button>
     </div>
@@ -2445,7 +2447,8 @@ document.addEventListener("keydown", e => {
 });
 
 /* ---------- 起動 ---------- */
-if ("serviceWorker" in navigator && location.protocol.startsWith("http"))
+if ("serviceWorker" in navigator &&
+    (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1"))
   navigator.serviceWorker.register("sw.js").catch(() => {});
 
 /* ---------- iOSホーム画面追加バナー ---------- */
