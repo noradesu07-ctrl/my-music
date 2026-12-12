@@ -14,7 +14,7 @@
     var c = document.createElement("canvas");
     c.width = c.height = 180;
     var x = c.getContext("2d");
-    x.fillStyle = "#1db954";
+    x.fillStyle = "#1ed760";
     x.fillRect(0, 0, 180, 180);
     x.fillStyle = "#000";
     x.beginPath(); x.arc(90, 90, 56, 0, Math.PI * 2); x.fill();
@@ -22,7 +22,7 @@
     [48, 41, 34].forEach(function (r) {
       x.beginPath(); x.arc(90, 90, r, 0, Math.PI * 2); x.stroke();
     });
-    x.fillStyle = "#1db954";
+    x.fillStyle = "#1ed760";
     x.beginPath(); x.arc(90, 90, 20, 0, Math.PI * 2); x.fill();
     x.fillStyle = "#fff";
     x.beginPath(); x.arc(90, 90, 6, 0, Math.PI * 2); x.fill();
@@ -48,8 +48,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
 :root{
-  --bg:#121212;--panel:#121212;--panel2:#1a1a1a;--hover:#232323;--text:#fff;--sub:#b3b3b3;
-  --accent:#1db954;--grad:linear-gradient(180deg,#2a2a2a,#121212 320px);--ambient:none;
+  --bg:#121212;--panel:#121212;--panel2:#1a1a1a;--hover:#232323;--text:#fff;--sub:#a7a7a7;
+  --green:#1ed760;--accent:#1ed760;--chip:#2a2a2a;--r-sm:4px;--r-md:8px;--r-pill:999px;--bar-bg:#1f1f1f;--grad:linear-gradient(180deg,#2a2a2a,#121212 320px);--ambient:none;
   --safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);
   --ease-standard:cubic-bezier(.2,.8,.2,1);
   --duration-fast:120ms;--duration-normal:220ms;--duration-slow:340ms;
@@ -431,6 +431,99 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
 #installClose{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;
   background:rgba(255,255,255,.1);color:#fff;font-size:15px;line-height:1}
 @media(min-width:761px){#installBanner{display:none}}
+/* ===== v18 Spotify-exact polish ===== */
+h1,h2,.logo,.detailHead h1,.topResult .tt,#fullTitle{letter-spacing:-.02em}
+h2{font-size:22px;font-weight:700}
+/* press feedback: all tappable scale .96 / 120ms */
+button:active{transform:scale(.96)}
+.row,.topResult,.qItem{transition:scale .12s ease,background-color .15s ease}
+.row:active,.topResult:active,.qItem:active{scale:.96}
+.rowWrap .row{transition:transform .18s ease,scale .12s ease}
+/* home chips */
+.chips{gap:8px}
+.chip{height:32px;padding:0 12px;display:inline-flex;align-items:center;background:var(--chip);
+  color:var(--text);border-radius:var(--r-pill);font-size:13px}
+.chip.on{background:var(--green);color:#000}
+body.theme-ipod{--chip:#e2e2e2}
+/* shortcut tiles */
+.shortcut{height:56px;min-height:56px;gap:8px;padding:0 8px 0 0;border-radius:var(--r-sm);
+  background:rgba(255,255,255,.1)}
+.shortcut:hover{background:rgba(255,255,255,.16)}
+.shortcut .scImg{width:56px;height:56px;border-radius:var(--r-sm) 0 0 var(--r-sm)}
+.shortcut .scT{font-size:13px;font-weight:700}
+body.theme-ipod .shortcut{background:rgba(0,0,0,.06)}
+/* shelf cards */
+.card{flex:0 0 152px;background:transparent;border-radius:var(--r-md);padding:0;
+  contain-intrinsic-size:auto 205px}
+.card:hover{background:rgba(255,255,255,.07)}
+body.theme-ipod .card:hover,body.theme-ipod .row:hover{background:rgba(0,0,0,.06)}
+.card img,.card .noimg,.card .collage{border-radius:var(--r-md)}
+.card .t{font-size:14px;font-weight:700;margin-top:8px}
+.card .a{font-size:12px;color:var(--sub);margin-top:2px}
+.card[data-artist] img,.card[data-artist] .noimg{border-radius:50%}
+.libGrid{gap:16px}
+/* library / track rows */
+.row{min-height:64px;padding:8px;gap:12px;border-radius:var(--r-md)}
+.row img,.row .noimg{width:48px;height:48px;border-radius:var(--r-sm)}
+.rTitle{font-size:16px}
+.rSub{font-size:14px;color:var(--sub)}
+.enhanceRow img,.enhanceRow .noimg,.enhanceRow .collage{border-radius:var(--r-sm)}
+/* playlist/album header play */
+.bigPlay{background:var(--green);color:#000;width:56px;height:56px;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;padding-left:3px;
+  box-shadow:0 8px 20px rgba(0,0,0,.4)}
+/* mini player (desktop base; floating spec applied on mobile below) */
+#barCover{border-radius:var(--r-sm)}
+#barTitle{font-size:14px}
+#barArtist{font-size:13px;color:var(--sub)}
+#barProgressWrap{top:auto;bottom:0;left:0;right:0;height:2px;background:rgba(255,255,255,.2)}
+#barProgress{background:#fff}
+/* context menu sheet */
+#ctxMenu{left:0;right:0;bottom:0;border:none;border-radius:16px 16px 0 0;
+  padding:8px 8px calc(8px + var(--safe-bottom));background:rgba(40,40,40,.97)}
+#ctxMenu button{display:flex;align-items:center;gap:16px;min-height:56px;width:100%;
+  text-align:left;padding:0 16px;border-radius:var(--r-md);font-size:16px}
+#ctxMenu .ctxIcon{width:24px;flex:none;font-size:24px;line-height:1;text-align:center}
+.ctxHead{display:flex;align-items:center;gap:12px;padding:12px 16px 16px;
+  border-bottom:1px solid rgba(255,255,255,.1);margin-bottom:8px}
+.ctxHead img,.ctxHead .noimg{width:48px;height:48px;border-radius:var(--r-sm);object-fit:cover;opacity:1;
+  background:#333;flex:none;display:flex;align-items:center;justify-content:center}
+.ctxHead .ctxT{font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctxHead .ctxA{font-size:14px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctxSubHead{padding:14px 16px 6px;color:var(--sub);font-size:13px;font-weight:700}
+/* search browse tiles */
+.tileGrid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.tile{height:100px;min-height:100px;border-radius:var(--r-md);padding:14px;font-size:16px}
+.tile .tileCover{position:absolute;right:-16px;bottom:-8px;width:64px;height:64px;
+  object-fit:cover;border-radius:var(--r-sm);transform:rotate(25deg);
+  box-shadow:0 4px 14px rgba(0,0,0,.45)}
+/* lyrics */
+#lyricsBox{padding:64px 2px 150px}
+.lyric{font-size:21px;font-weight:800;line-height:1.35;padding:6px 2px;color:#000;
+  opacity:.55;cursor:pointer;
+  transition:opacity .35s ease,filter .35s ease;transition-delay:var(--lyr-delay,0ms)}
+.lyric.active{opacity:1}
+#lyricsFull #lyricsBox{padding:30dvh 2px 55dvh}
+#lyricsFull .lyric{color:#fff;font-size:27px;padding:8px 2px;
+  opacity:var(--lyr-o,.55);filter:blur(var(--lyr-blur,0px))}
+#lyricsFull .lyric.active{opacity:1;filter:none}
+@media(max-width:760px){
+  /* floating mini player: 8px margins, radius8, jacket-dark bg */
+  #bar{left:8px;right:8px;bottom:calc(62px + var(--safe-bottom));border-radius:var(--r-md);
+    padding:8px;overflow:hidden;background:var(--bar-bg);
+    border:none;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+  #barCover{width:40px;height:40px;border-radius:var(--r-sm)}
+  /* tab bar gradient fade (black -> transparent upward, behind mini player) */
+  #tabs{z-index:40;pointer-events:none;padding:64px 8px calc(6px + var(--safe-bottom));
+    background:linear-gradient(to top,#000 0,#000 42%,transparent 100%);
+    backdrop-filter:none;-webkit-backdrop-filter:none}
+  body.theme-ipod #tabs{background:linear-gradient(to top,#cfcfcf 0,#cfcfcf 42%,transparent 100%)}
+  #tabs button{pointer-events:auto;font-size:10px;font-weight:400;padding:4px 0;border-radius:0}
+  #tabs .ic{font-size:24px;line-height:1;height:24px;margin-bottom:2px}
+  /* browse tiles: 2 columns */
+  .tileGrid{grid-template-columns:1fr 1fr}
+}
+
 </style>
 </head>
 <body class="paused">
@@ -962,7 +1055,8 @@ let genPlaylists = {};                          // key -> {name, desc, ids}
 let playSession = null;                         // {id, listened, lastT, recorded}
 const saveSettings = () => LS.set("settings", settings);
 function applyAccent(){
-  if (settings.accent) document.documentElement.style.setProperty("--accent", settings.accent);
+  if (settings.accent) document.documentElement.style.setProperty("--accent",
+    settings.accent === "#1db954" ? "#1ed760" : settings.accent);
 }
 applyAccent();
 const isHidden = t => (hiddenTracks[t.id] || 0) > Date.now();
@@ -1439,6 +1533,8 @@ function render(){
 const TILE_COLORS = ["#e13300","#7358ff","#1e3264","#e8115b","#148a08","#bc5900",
   "#777777","#dc148c","#006450","#8400e7","#a56752","#503750"];
 function searchHTML(){
+  const tileCover = t => t && coverURL(t)
+    ? `<img class="tileCover" src="${coverURL(t)}" alt="" loading="lazy" decoding="async">` : "";
   const q = $("search").value.trim();
   const all = vis();
   if (!q){
@@ -1453,11 +1549,11 @@ function searchHTML(){
         `<button class="pill dark" id="clearRecent">履歴を全部消す</button>` : "") +
       (genres.length ? `<h2>ジャンルから探す</h2><div class="tileGrid">` +
         genres.map((g, i) => `<button class="tile" data-genre="${esc(g)}"
-          style="background:${TILE_COLORS[i % TILE_COLORS.length]}"><span>${esc(g)}</span></button>`).join("") +
+          style="background:${TILE_COLORS[i % TILE_COLORS.length]}"><span>${esc(g)}</span>${tileCover(all.find(t => (t.genre || "その他") === g))}</button>`).join("") +
         `</div>` : "") +
       (decades.length ? `<h2>年代から探す</h2><div class="tileGrid">` +
         decades.map((d, i) => `<button class="tile" data-decade="${d}"
-          style="background:${TILE_COLORS[(i + 5) % TILE_COLORS.length]}"><span>${d}年代</span></button>`).join("") +
+          style="background:${TILE_COLORS[(i + 5) % TILE_COLORS.length]}"><span>${d}年代</span>${tileCover(all.find(t => Math.floor(parseInt(t.year) / 10) * 10 === d))}</button>`).join("") +
         `</div>` : "") +
       (!all.length ? `<div class="empty">曲を取り込むと、ここにジャンルや年代が出るよ</div>` : "");
   }
@@ -1735,7 +1831,7 @@ function settingsHTML(){
       </span></div>
     <div class="setRow"><div><div class="lab">アクセントカラー</div>
       <div class="desc">再生ボタンやハイライトの色（ジャケット色で上書きされることもある）</div></div>
-      <div class="accentDots">${["#1db954","#e8115b","#7358ff","#2e77d0","#ffcc00","#e13300"].map(col =>
+      <div class="accentDots">${["#1ed760","#e8115b","#7358ff","#2e77d0","#ffcc00","#e13300"].map(col =>
         `<button class="accentDot ${settings.accent === col ? "on" : ""}" data-accent="${col}"
           style="background:${col}" aria-label="${col}"></button>`).join("")}</div></div>
     <h2>PCから取り込む</h2>
@@ -1839,7 +1935,7 @@ function makeLyricCard(){
   ctx.fillStyle = grad; ctx.fillRect(0, 0, 1080, 1080);
   ctx.fillStyle = "#fff"; ctx.font = "800 64px sans-serif";
   wrapText(ctx, "“" + line + "”", 90, 420, 900, 92, 5);
-  ctx.font = "700 44px sans-serif"; ctx.fillStyle = "#1db954";
+  ctx.font = "700 44px sans-serif"; ctx.fillStyle = "#1ed760";
   ctx.fillText(t.title, 90, 880);
   ctx.font = "400 38px sans-serif"; ctx.fillStyle = "#ccc";
   ctx.fillText(t.artist + (t.album ? " ・ " + t.album : ""), 90, 940);
@@ -1855,7 +1951,7 @@ function makeWrappedCard(){
   const cv = document.createElement("canvas"); cv.width = 1080; cv.height = 1350;
   const ctx = cv.getContext("2d");
   const grad = ctx.createLinearGradient(0, 0, 0, 1350);
-  grad.addColorStop(0, "#1db954"); grad.addColorStop(1, "#0a2e18");
+  grad.addColorStop(0, "#1ed760"); grad.addColorStop(1, "#0a2e18");
   ctx.fillStyle = grad; ctx.fillRect(0, 0, 1080, 1350);
   ctx.fillStyle = "#000"; ctx.font = "800 72px sans-serif";
   ctx.fillText("MyMusic Wrapped", 80, 160);
@@ -1922,7 +2018,7 @@ function bindRows(root){
       const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
       if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)){
         row.style.transform = "translateX(" + Math.max(-110, Math.min(110, dx)) + "px)";
-        row.style.background = dx > 0 ? "rgba(29,185,84,.35)" : "rgba(233,30,99,.35)";
+        row.style.background = dx > 0 ? "rgba(30,215,96,.35)" : "rgba(233,30,99,.35)";
       }
     }, { passive: true });
     row.addEventListener("touchend", e => {
@@ -2197,6 +2293,7 @@ function applyJacketColors(base, coverUrl){
     document.documentElement.style.setProperty("--np-top", rgbStr(top));
     document.documentElement.style.setProperty("--np-bottom", rgbStr(bottom));
     full.style.setProperty("--lyrics-card", rgbStr(card));
+    document.documentElement.style.setProperty("--bar-bg", rgbStr(darkenTo(base, 0.20)));
     // 背景は白文字が読める暗さまで落としてあるので、歌詞は常に白系
     full.style.setProperty("--lyric-fg", "#ffffff");
     full.style.setProperty("--lyric-dim", "rgba(255,255,255,.55)");
@@ -2206,6 +2303,7 @@ function applyJacketColors(base, coverUrl){
     if (!settings.accent)
       document.documentElement.style.setProperty("--accent", rgbStr(lightenTo(base, 0.35)));
   } else if (coverUrl){
+    document.documentElement.style.removeProperty("--bar-bg");
     next.classList.add("blurBg");
     next.style.background = "";
     next.style.backgroundImage = "url(" + coverUrl + ")";
@@ -2215,6 +2313,7 @@ function applyJacketColors(base, coverUrl){
   } else {
     next.classList.remove("blurBg");
     next.style.backgroundImage = "";
+    document.documentElement.style.removeProperty("--bar-bg");
     next.style.background = "linear-gradient(180deg,#54687e,#232f3d 78%)";
     full.style.setProperty("--lyrics-card", "#7d97b5");
     full.style.setProperty("--lyric-fg", "#ffffff");
@@ -2272,7 +2371,7 @@ function scrollLyricIntoCenter(idx, smooth = true){
   const el = box.children[idx];
   if (!el || !autoScrollLyrics) return;
   const lineTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-  const target = Math.max(0, lineTop - box.clientHeight / 2 + el.offsetHeight / 2);
+  const target = Math.max(0, lineTop + el.offsetHeight / 2 - box.clientHeight * 0.40);
   if (Math.abs(target - box.scrollTop) > 4)
     box.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
@@ -2363,7 +2462,15 @@ function tick(){
   if (idx !== lyricIdx){
     lyricIdx = idx;
     const box = $("lyricsBox");
-    box.querySelectorAll(".lyric").forEach((el, i) => el.classList.toggle("active", i === idx));
+    box.querySelectorAll(".lyric").forEach((el, i) => {
+      el.classList.toggle("active", i === idx);
+      const d = idx < 0 ? 99 : Math.abs(i - idx);
+      el.style.setProperty("--lyr-o", d <= 1 ? ".55" :
+        Math.max(.2, .55 - .11 * (d - 1)).toFixed(2));
+      el.style.setProperty("--lyr-blur",
+        Math.min(2.5, Math.max(0, (d - 2) * .7)).toFixed(1) + "px");
+      el.style.setProperty("--lyr-delay", Math.min(120, d * 20) + "ms");
+    });
     scrollLyricIntoCenter(idx);
     const lineEl = $("fullLyricLine");
     const showIdx = idx >= 0 ? idx : (lyrics.length && lyrics[0].t !== null ? 0 : -1);
@@ -2518,13 +2625,22 @@ function openMenu(row){
   if (!t) return;
   ctxMenu.innerHTML = "";
   ctxMenu.style.maxHeight = "72dvh"; ctxMenu.style.overflowY = "auto";
-  const head = document.createElement("button");
-  head.textContent = t.title + " — " + t.artist;
-  head.style.opacity = ".55"; head.style.fontSize = "13px";
+  const head = document.createElement("div");
+  head.className = "ctxHead";
+  head.innerHTML = (coverURL(t)
+      ? `<img src="${coverURL(t)}" alt="" decoding="async">` : `<div class="noimg">🎵</div>`) +
+    `<div style="min-width:0"><div class="ctxT">${esc(t.title)}</div>` +
+    `<div class="ctxA">${esc(t.artist)}</div></div>`;
   ctxMenu.appendChild(head);
+  const iconLabel = label => {
+    const m = label.match(/^(\S+)\s+([\s\S]*)$/);
+    return m && [...m[1]].length <= 2
+      ? `<span class="ctxIcon">${esc(m[1])}</span><span>${esc(m[2])}</span>`
+      : `<span class="ctxIcon"></span><span>${esc(label)}</span>`;
+  };
   const add = (label, fn, keepOpen) => {
     const b = document.createElement("button");
-    b.textContent = label;
+    b.innerHTML = iconLabel(label);
     b.onclick = () => { if (!keepOpen) closeMenu(); fn(); };
     ctxMenu.appendChild(b);
     return b;
@@ -2534,16 +2650,16 @@ function openMenu(row){
   add(t.liked ? "♡ お気に入りから外す" : "♥ お気に入りに追加", () => toggleLike(id));
   add("➕ プレイリストに追加", () => {
     ctxMenu.innerHTML = "";
-    const h2 = document.createElement("button");
-    h2.textContent = "追加先を選んでね"; h2.style.opacity = ".55"; h2.style.fontSize = "13px";
+    const h2 = document.createElement("div");
+    h2.className = "ctxSubHead"; h2.textContent = "追加先を選んでね";
     ctxMenu.appendChild(h2);
     if (!playlists.length){
       const none = document.createElement("button");
-      none.textContent = "プレイリストがまだないよ"; ctxMenu.appendChild(none);
+      none.innerHTML = iconLabel("プレイリストがまだないよ"); ctxMenu.appendChild(none);
     }
     playlists.forEach(pl => {
       const b = document.createElement("button");
-      b.textContent = "🎧 " + pl.name + ((pl.ids || []).includes(id) ? "（追加済み）" : "");
+      b.innerHTML = iconLabel("🎧 " + pl.name + ((pl.ids || []).includes(id) ? "（追加済み）" : ""));
       b.onclick = async () => {
         if (!(pl.ids || []).includes(id)){
           pl.ids = [...(pl.ids || []), id];
@@ -2555,7 +2671,7 @@ function openMenu(row){
       ctxMenu.appendChild(b);
     });
     const nb = document.createElement("button");
-    nb.textContent = "＋ 新規プレイリストを作って追加";
+    nb.innerHTML = iconLabel("＋ 新規プレイリストを作って追加");
     nb.onclick = async () => {
       const name = prompt("プレイリスト名");
       if (!name) return;
@@ -2564,7 +2680,7 @@ function openMenu(row){
     };
     ctxMenu.appendChild(nb);
     const cb = document.createElement("button");
-    cb.textContent = "閉じる"; cb.onclick = closeMenu; ctxMenu.appendChild(cb);
+    cb.innerHTML = iconLabel("閉じる"); cb.onclick = closeMenu; ctxMenu.appendChild(cb);
   }, true);
   add("📻 この曲のラジオ", () => {
     contextLabel = t.title + " のラジオ";

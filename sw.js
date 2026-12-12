@@ -1,4 +1,4 @@
-const CACHE = "mymusic-v17";
+const CACHE = "mymusic-v18";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./rescue.html",
   "https://cdnjs.cloudflare.com/ajax/libs/dexie/4.0.8/dexie.min.js",
