@@ -2315,6 +2315,44 @@ function lightenTo(c, minLum){
   for (let i = 0; i < 24 && lumC(out) < minLum; i++) out = mixC(out, [255, 255, 255], 0.14);
   return out;
 }
+function rgbToHsl(c){
+  const r=c[0]/255,g=c[1]/255,b=c[2]/255,mx=Math.max(r,g,b),mn=Math.min(r,g,b);
+  let h=0; const d=mx-mn, l=(mx+mn)/2;
+  if(d){ if(mx===r) h=((g-b)/d)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4; h*=60; if(h<0)h+=360; }
+  return [h, d? d/(1-Math.abs(2*l-1)) : 0, l];
+}
+function hslToRgb(h,s,l){
+  const c=(1-Math.abs(2*l-1))*s, x=c*(1-Math.abs((h/60)%2-1)), m=l-c/2;
+  let r=0,g=0,b=0;
+  if(h<60){r=c;g=x}else if(h<120){r=x;g=c}else if(h<180){g=c;b=x}
+  else if(h<240){g=x;b=c}else if(h<300){r=x;b=c}else{r=c;b=x}
+  return [(r+m)*255,(g+m)*255,(b+m)*255];
+}
+// ColorThiefが使えない/失敗してもジャケット色を取る自前抽出（色相ヒストグラム）
+function extractBaseColor(img){
+  try{
+    const cv=document.createElement("canvas"); cv.width=cv.height=40;
+    const cx=cv.getContext("2d",{willReadFrequently:true});
+    cx.drawImage(img,0,0,40,40);
+    const d=cx.getImageData(0,0,40,40).data;
+    const buckets=new Map(); let gray=[0,0,0],gn=0;
+    for(let i=0;i<d.length;i+=4){
+      const c=[d[i],d[i+1],d[i+2]]; if(d[i+3]<128) continue;
+      const [h,s,l]=rgbToHsl(c);
+      if(l<0.06||l>0.94) continue;
+      if(s<0.12){ gray=[gray[0]+c[0],gray[1]+c[1],gray[2]+c[2]]; gn++; continue; }
+      const k=Math.round(h/15)%24;
+      const b=buckets.get(k)||{w:0,r:0,g:0,bl:0};
+      const w=s*(1-Math.abs(l-0.5));
+      b.w+=w; b.r+=c[0]*w; b.g+=c[1]*w; b.bl+=c[2]*w; buckets.set(k,b);
+    }
+    let best=null;
+    for(const b of buckets.values()) if(!best||b.w>best.w) best=b;
+    if(best&&best.w>0) return [best.r/best.w,best.g/best.w,best.bl/best.w];
+    if(gn) return [gray[0]/gn,gray[1]/gn,gray[2]/gn];
+  }catch(e){}
+  return null;
+}
 let bgFlip = false;
 function applyJacketColors(base, coverUrl){
   const full = $("full");
@@ -2325,7 +2363,8 @@ function applyJacketColors(base, coverUrl){
     // ジャケット色を自動で背景グラデーションに（白文字が読める暗さまで落とす）
     const top = darkenTo(mixC(base, [255, 255, 255], 0.10), 0.34);
     const bottom = darkenTo(mixC(base, [0, 0, 0], 0.55), 0.16);
-    const card = darkenTo(lightenTo(mixC(base, [255, 255, 255], 0.30), 0.42), 0.68);
+    const [ch, cs] = rgbToHsl(top);
+    const card = hslToRgb(ch, cs < 0.08 ? 0 : Math.max(0.28, Math.min(0.62, cs)), 0.64);
     full.style.setProperty("--np-top", rgbStr(top));
     full.style.setProperty("--np-bottom", rgbStr(bottom));
     document.documentElement.style.setProperty("--np-top", rgbStr(top));
@@ -2378,6 +2417,7 @@ $("fullCover").addEventListener("load", () => {
       }
     }
   } catch (e) { base = null; }
+  if (!base) base = extractBaseColor($("fullCover"));
   applyJacketColors(base, $("fullCover").src);
 });
 $("barCover").addEventListener("load", () => $("barCover").classList.add("loaded"));
