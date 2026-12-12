@@ -806,6 +806,83 @@ function parseLRC(text){
 }
 
 /* ---------- 取り込み ---------- */
+
+/* ID3 SYLT（同期歌詞）を直接読む。jsmediatagsはSYLTを返さないため */
+function parseSYLT(buf){
+  try {
+    const b = new Uint8Array(buf);
+    if (b.length < 10 || b[0] !== 0x49 || b[1] !== 0x44 || b[2] !== 0x33) return "";
+    const major = b[3];
+    const tagSize = ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f);
+    let pos = 10;
+    const end = Math.min(b.length, 10 + tagSize);
+    while (pos + 10 <= end){
+      const id = String.fromCharCode(b[pos], b[pos+1], b[pos+2], b[pos+3]);
+      if (!/^[A-Z0-9]{4}$/.test(id)) break;
+      let size;
+      if (major >= 4) size = ((b[pos+4] & 0x7f) << 21) | ((b[pos+5] & 0x7f) << 14) | ((b[pos+6] & 0x7f) << 7) | (b[pos+7] & 0x7f);
+      else size = (b[pos+4] << 24) | (b[pos+5] << 16) | (b[pos+6] << 8) | b[pos+7];
+      if (size <= 0 || pos + 10 + size > end + 10) break;
+      if (id === "SYLT"){
+        const f = b.subarray(pos + 10, pos + 10 + size);
+        const enc = f[0];
+        // enc(1) + lang(3) + format(1) + type(1) + desc(終端付き)
+        let i = 6;
+        if (enc === 1 || enc === 2){ while (i + 1 < f.length && (f[i] || f[i+1])) i += 2; i += 2; }
+        else { while (i < f.length && f[i]) i++; i++; }
+        const lines = [];
+        const dec = new TextDecoder(enc === 3 ? "utf-8" : enc === 0 ? "iso-8859-1" : "utf-16");
+        while (i < f.length){
+          let j = i;
+          if (enc === 1 || enc === 2){ while (j + 1 < f.length && (f[j] || f[j+1])) j += 2; }
+          else { while (j < f.length && f[j]) j++; }
+          const text = dec.decode(f.subarray(i, j)).replace(/^\uFEFF/, "").trim();
+          const tpos = (enc === 1 || enc === 2) ? j + 2 : j + 1;
+          if (tpos + 4 > f.length) break;
+          const ms = (f[tpos] << 24) | (f[tpos+1] << 16) | (f[tpos+2] << 8) | f[tpos+3];
+          if (text){
+            const sec = ms / 1000, mm = String(Math.floor(sec / 60)).padStart(2, "0");
+            const ss = (sec % 60).toFixed(2).padStart(5, "0");
+            lines.push("[" + mm + ":" + ss + "]" + text);
+          }
+          i = tpos + 4;
+        }
+        if (lines.length) return lines.join("\n");
+      }
+      pos += 10 + size;
+    }
+  } catch (e) { /* 読めなければ空 */ }
+  return "";
+}
+async function embeddedSyncedLyrics(file){
+  try {
+    const head = await file.slice(0, 2 * 1024 * 1024).arrayBuffer();
+    return parseSYLT(head);
+  } catch (e) { return ""; }
+}
+/* 既存曲の検索（ファイル名 or タイトル+アーティスト） */
+function findExistingTrack(filename, title, artist, dur){
+  if (filename){
+    const byName = tracks.find(t => t.filename && fold(t.filename) === fold(filename));
+    if (byName) return byName;
+  }
+  if (title && artist){
+    const key = fold(title) + "|" + fold(artist);
+    return tracks.find(t => fold(t.title) + "|" + fold(t.artist) === key &&
+      (!dur || !t.duration || Math.abs(t.duration - dur) <= 2)) || null;
+  }
+  return null;
+}
+/* 既存曲の歌詞だけ更新（音声blobはそのまま）。更新したらtrue */
+async function updateTrackLyrics(existing, meta, lrc){
+  const patch = {};
+  if (lrc) patch.lrc = lrc;
+  if (meta && meta.lyricsText) patch.lyricsText = meta.lyricsText;
+  if (!Object.keys(patch).length) return false;
+  await db.tracks.update(existing.id, patch);
+  Object.assign(existing, patch);
+  return true;
+}
 function readTags(file){
   return new Promise(resolve => {
     const fallback = () => {
@@ -876,19 +953,29 @@ async function importFiles(files){
     if (/\.(lrc|txt)$/i.test(f.name)) lyricFiles.set(fold(f.name.replace(/\.[^.]+$/, "")), f);
     else if (/\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(f.name) || f.type.startsWith("audio")) audioFiles.push(f);
   }
-  let added = 0;
+  let added = 0, updated = 0;
+  await loadAll();
   for (const f of audioFiles){
     const meta = await readTags(f);
     let lrc = "";
     const lf = lyricFiles.get(fold(f.name.replace(/\.[^.]+$/, "")));
     if (lf) lrc = await lf.text();
+    if (!lrc) lrc = await embeddedSyncedLyrics(f);
     const dur = await probeDuration(f);
-    await db.tracks.add({ ...meta, blob: f, filename: f.name, duration: dur, liked: 0, plays: 0,
+    const existing = findExistingTrack(f.name, meta.title, meta.artist, dur);
+    if (existing){
+      if (await updateTrackLyrics(existing, meta, lrc)) updated++;
+      continue;
+    }
+    const id = await db.tracks.add({ ...meta, blob: f, filename: f.name, duration: dur, liked: 0, plays: 0,
       lastPlayed: 0, addedAt: Date.now(), offset: 0, lrc });
+    tracks.push({ ...meta, id, filename: f.name, duration: dur, lrc });
     added++;
   }
   await loadAll();
-  toast(added ? added + "曲を取り込んだよ" : "取り込める曲がなかったよ");
+  toast(added || updated
+    ? [added ? added + "曲を取り込んだよ" : "", updated ? updated + "曲の歌詞を更新したよ" : ""].filter(Boolean).join("、")
+    : "取り込める曲がなかったよ");
   render();
 }
 $("importBtn").onclick = () => $("fileInput").click();
@@ -975,7 +1062,7 @@ async function importFromPC(addressOverride){
   const baseOf = path => path.split("/").pop() || path;
   const stemOf = name => fold(name.replace(/\.[^.]+$/, ""));
   pcImporting = true; pcImportCancel = false; pcImportBtnLabel();
-  let added = 0, skipped = 0, errors = 0;
+  let added = 0, skipped = 0, updated = 0, errors = 0;
   try {
     setPcProgress("PCに接続してる…");
     toast("PCに接続してる…");
@@ -1005,15 +1092,22 @@ async function importFromPC(addressOverride){
     }
     if (!audioEntries.length){ setPcProgress("PC側に取り込める曲がなかったよ"); toast("PC側に取り込める曲がなかったよ"); return; }
     await loadAll();
-    const knownFiles = new Set(tracks.map(t => fold(t.filename || "")).filter(Boolean));
-    const knownSongs = tracks.map(t => ({ key: fold(t.title) + "|" + fold(t.artist), dur: t.duration || 0 }));
     for (let i = 0; i < audioEntries.length; i++){
       if (pcImportCancel) break;
       const en = audioEntries[i];
       const name = en.name || baseOf(en.path);
       setPcProgress("取り込み中 " + (i + 1) + "/" + audioEntries.length + "曲\n" + name);
       toast("取り込み中 " + (i + 1) + "/" + audioEntries.length + "曲");
-      if (knownFiles.has(fold(name))){ skipped++; continue; }
+      const dir0 = (en.path || "").split("/").slice(0, -1).join("/");
+      const lf0 = lyricByDir.get(dir0 + "/" + stemOf(name)) || lyricByBase.get(stemOf(name));
+      const byName = findExistingTrack(name, null, null, 0);
+      if (byName && lf0){
+        // 同名の.lrcがある場合は曲本体を再ダウンロードせず歌詞だけ更新
+        try {
+          const lr = await fetch(fileURL(lf0.path), { cache: "no-store" });
+          if (lr.ok && await updateTrackLyrics(byName, null, await lr.text())){ updated++; continue; }
+        } catch (e) { /* 下の通常処理へ */ }
+      }
       try {
         const res = await fetch(fileURL(en.path), { cache: "no-store" });
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1022,8 +1116,6 @@ async function importFromPC(addressOverride){
         const file = new File([blob], name, { type: PC_MIME[ext] || blob.type || "audio/mpeg" });
         const meta = await readTags(file);
         const dur = await probeDuration(file);
-        const key = fold(meta.title) + "|" + fold(meta.artist);
-        if (knownSongs.some(k => k.key === key && Math.abs(k.dur - dur) <= 2)){ skipped++; continue; }
         let lrc = "";
         const dir = (en.path || "").split("/").slice(0, -1).join("/");
         const lf = lyricByDir.get(dir + "/" + stemOf(name)) || lyricByBase.get(stemOf(name));
@@ -1033,16 +1125,23 @@ async function importFromPC(addressOverride){
             if (lr.ok) lrc = await lr.text();
           } catch (e) { /* 歌詞だけ失敗しても曲は入れる */ }
         }
-        await db.tracks.add({ ...meta, blob: file, filename: name, duration: dur,
+        if (!lrc) lrc = await embeddedSyncedLyrics(file);
+        const existing = findExistingTrack(name, meta.title, meta.artist, dur);
+        if (existing){
+          if (await updateTrackLyrics(existing, meta, lrc)) updated++;
+          else skipped++;
+          continue;
+        }
+        const id = await db.tracks.add({ ...meta, blob: file, filename: name, duration: dur,
           liked: 0, plays: 0, lastPlayed: 0, addedAt: Date.now(), offset: 0, lrc });
-        knownFiles.add(fold(name));
-        knownSongs.push({ key, dur });
+        tracks.push({ ...meta, id, filename: name, duration: dur, lrc });
         added++;
       } catch (e) {
         errors++;
       }
     }
     const resultMsg = (pcImportCancel ? "止めたよ。" : "終わったよ。") + added + "曲取り込み" +
+      (updated ? "、" + updated + "曲の歌詞を更新" : "") +
       (skipped ? "、" + skipped + "曲はもうあるから飛ばした" : "") +
       (errors ? "、" + errors + "曲は失敗" : "");
     pcImportProgressText = resultMsg;
