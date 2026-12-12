@@ -242,13 +242,18 @@ body.paused .eq i{animation-play-state:paused;height:4px}
 #lyricsExpandBtn{width:36px;height:36px;border-radius:50%;background:rgba(0,0,0,.28);color:#fff;
   display:flex;align-items:center;justify-content:center}
 #lyricsExpandBtn svg{width:18px;height:18px}
-#lyricsBox{height:262px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
-  scroll-behavior:smooth;padding:6px 2px 34px;scrollbar-width:none;
+#lyricsBox{position:relative;height:262px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+  padding:6px 2px 34px;scrollbar-width:none;
   mask-image:linear-gradient(180deg,#000 86%,transparent);
   -webkit-mask-image:linear-gradient(180deg,#000 86%,transparent)}
 #lyricsBox::-webkit-scrollbar{display:none}
 #full.lyricsExpanded #fullCoverWrap,#full.lyricsExpanded #fullLyricLine{display:none}
 #full.lyricsExpanded #lyricsBox{height:52dvh}
+#full.lyricsExpanded #lyricsCard{background:transparent;box-shadow:none;padding-left:2px;padding-right:2px}
+#full.lyricsExpanded #lyricsCardHead .lh{color:var(--lyric-fg,#fff)}
+#full.lyricsExpanded .lyric{color:var(--lyric-dim,rgba(255,255,255,.55));font-size:26px}
+#full.lyricsExpanded .lyric.active{background:linear-gradient(90deg,var(--lyric-fg,#fff) var(--fill,0%),var(--lyric-dim,rgba(255,255,255,.55)) var(--fill,0%));
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
 .lyric{font-size:21px;font-weight:800;line-height:1.5;padding:6px 2px;cursor:pointer;
   color:rgba(0,0,0,.78);opacity:1;filter:none;transform-origin:left center;
   transition:color .3s ease,transform .3s ease}
@@ -575,7 +580,7 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 let tracks = [], playlists = [], view = "home", detail = null;
 let queue = [], qIndex = -1, currentId = null, shuffle = false, repeat = 0; // 0:なし 1:全曲 2:1曲
 let sortMode = localStorage.getItem("mymusic-sort") || "added";
-let lyrics = [], lyricIdx = -1, sleepTimer = null, emblaApis = [], sortableQ = null;
+let lyrics = [], lyricIdx = -1, autoScrollLyrics = true, sleepTimer = null, emblaApis = [], sortableQ = null;
 const audio = $("audio"), audioNext = $("audioNext");
 const coverURLs = new Map();
 function coverURL(t){
@@ -2090,7 +2095,7 @@ function updateNowPlaying(t){
   if (!u) applyJacketColors(null, "");
   document.title = t.title + " - " + t.artist;
   lyrics = parseLRC(t.lrc || t.lyricsText || "");
-  lyricIdx = -1;
+  lyricIdx = -1; autoScrollLyrics = true;
   renderLyrics();
   if ("mediaSession" in navigator){
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -2138,6 +2143,9 @@ function applyJacketColors(base, coverUrl){
     full.style.setProperty("--np-top", rgbStr(top));
     full.style.setProperty("--np-bottom", rgbStr(bottom));
     full.style.setProperty("--lyrics-card", rgbStr(card));
+    const darkBg = lumC(top) < 0.45;
+    full.style.setProperty("--lyric-fg", darkBg ? "#ffffff" : "#111111");
+    full.style.setProperty("--lyric-dim", darkBg ? "rgba(255,255,255,.55)" : "rgba(0,0,0,.55)");
     next.classList.remove("blurBg");
     next.style.backgroundImage = "";
     next.style.background = "linear-gradient(180deg," + rgbStr(top) + "," + rgbStr(bottom) + " 78%)";
@@ -2148,11 +2156,15 @@ function applyJacketColors(base, coverUrl){
     next.style.background = "";
     next.style.backgroundImage = "url(" + coverUrl + ")";
     full.style.setProperty("--lyrics-card", "#7d97b5");
+    full.style.setProperty("--lyric-fg", "#ffffff");
+    full.style.setProperty("--lyric-dim", "rgba(255,255,255,.55)");
   } else {
     next.classList.remove("blurBg");
     next.style.backgroundImage = "";
     next.style.background = "linear-gradient(180deg,#54687e,#232f3d 78%)";
     full.style.setProperty("--lyrics-card", "#7d97b5");
+    full.style.setProperty("--lyric-fg", "#ffffff");
+    full.style.setProperty("--lyric-dim", "rgba(255,255,255,.55)");
   }
   void next.offsetWidth;
   next.classList.add("on");
@@ -2181,6 +2193,16 @@ $("barCover").addEventListener("load", () => $("barCover").classList.add("loaded
 function setLyricsExpanded(on){
   $("full").classList.toggle("lyricsExpanded", on);
   $("lyricsToggle").textContent = on ? "歌詞を小さく" : "歌詞を大きく";
+  if (on){ autoScrollLyrics = true; requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false)); }
+}
+function scrollLyricIntoCenter(idx, smooth = true){
+  const box = $("lyricsBox");
+  const el = box.children[idx];
+  if (!el || !autoScrollLyrics) return;
+  const lineTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  const target = Math.max(0, lineTop - box.clientHeight / 2 + el.offsetHeight / 2);
+  if (Math.abs(target - box.scrollTop) > 4)
+    box.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
 function renderLyrics(){
   const line = $("fullLyricLine");
@@ -2190,12 +2212,30 @@ function renderLyrics(){
     ? lyrics.map((l, i) => `<div class="lyric" data-i="${i}" data-t="${l.t ?? ""}">${esc(l.text)}</div>`).join("")
     : `<div class="lyric" style="opacity:.6">歌詞がない曲だよ</div>`;
   box.querySelectorAll(".lyric[data-t]").forEach(el =>
-    el.onclick = () => { if (el.dataset.t !== "") audio.currentTime = +el.dataset.t; });
+    el.onclick = () => {
+      if (lyricDragMoved) return;
+      if (el.dataset.t !== ""){ autoScrollLyrics = true; audio.currentTime = +el.dataset.t;
+        requestAnimationFrame(() => scrollLyricIntoCenter(+el.dataset.i)); }
+    });
 }
 $("lyricsToggle").onclick = () =>
   setLyricsExpanded(!$("full").classList.contains("lyricsExpanded"));
 $("lyricsExpandBtn").onclick = () =>
   setLyricsExpanded(!$("full").classList.contains("lyricsExpanded"));
+let lyricDragMoved = false, lyricPointerY = null;
+(() => {
+  const box = $("lyricsBox");
+  box.addEventListener("pointerdown", e => { lyricPointerY = e.clientY; lyricDragMoved = false; });
+  box.addEventListener("pointermove", e => {
+    if (lyricPointerY !== null && Math.abs(e.clientY - lyricPointerY) > 8){
+      lyricDragMoved = true; autoScrollLyrics = false;
+    }
+  });
+  box.addEventListener("pointerup", () => { lyricPointerY = null;
+    setTimeout(() => lyricDragMoved = false, 50); });
+  box.addEventListener("touchmove", () => { autoScrollLyrics = false; }, { passive: true });
+  box.addEventListener("wheel", () => { autoScrollLyrics = false; }, { passive: true });
+})();
 $("fullMenuBtn").onclick = () => { if (currentId) openMenu({ dataset: { id: currentId } }); };
 $("fullShareBtn").onclick = () => shareTrack(current());
 $("fullQueueBtn").onclick = () => { renderQueue(); $("queueSheet").classList.toggle("open"); };
@@ -2255,9 +2295,7 @@ function tick(){
     lyricIdx = idx;
     const box = $("lyricsBox");
     box.querySelectorAll(".lyric").forEach((el, i) => el.classList.toggle("active", i === idx));
-    const active = box.children[idx];
-    if (active)
-      box.scrollTo({ top: active.offsetTop - box.clientHeight / 2 + 30, behavior: "smooth" });
+    scrollLyricIntoCenter(idx);
     const lineEl = $("fullLyricLine");
     const showIdx = idx >= 0 ? idx : (lyrics.length && lyrics[0].t !== null ? 0 : -1);
     if (showIdx >= 0 && lyrics[showIdx]){
