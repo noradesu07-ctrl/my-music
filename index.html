@@ -248,11 +248,11 @@ body.paused .eq i{animation-play-state:paused;height:4px}
   -webkit-mask-image:linear-gradient(180deg,#000 86%,transparent)}
 #lyricsBox::-webkit-scrollbar{display:none}
 #full.lyricsExpanded #fullCoverWrap,#full.lyricsExpanded #fullLyricLine{display:none}
-#full.lyricsExpanded #lyricsBox{height:52dvh}
+#full.lyricsExpanded #lyricsBox{height:52dvh;mask-image:none;-webkit-mask-image:none}
 #full.lyricsExpanded #lyricsCard{background:transparent;box-shadow:none;padding-left:2px;padding-right:2px}
-#full.lyricsExpanded #lyricsCardHead .lh{color:var(--lyric-fg,#fff)}
-#full.lyricsExpanded .lyric{color:var(--lyric-dim,rgba(255,255,255,.55));font-size:26px}
-#full.lyricsExpanded .lyric.active{background:linear-gradient(90deg,var(--lyric-fg,#fff) var(--fill,0%),var(--lyric-dim,rgba(255,255,255,.55)) var(--fill,0%));
+#full.lyricsExpanded #lyricsCardHead .lh{color:#fff}
+#full.lyricsExpanded .lyric{color:rgba(255,255,255,.55);font-size:26px}
+#full.lyricsExpanded .lyric.active{background:linear-gradient(90deg,#fff var(--fill,0%),rgba(255,255,255,.55) var(--fill,0%));
   -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
 .lyric{font-size:21px;font-weight:800;line-height:1.5;padding:6px 2px;cursor:pointer;
   color:rgba(0,0,0,.78);opacity:1;filter:none;transform-origin:left center;
@@ -2143,9 +2143,9 @@ function applyJacketColors(base, coverUrl){
     full.style.setProperty("--np-top", rgbStr(top));
     full.style.setProperty("--np-bottom", rgbStr(bottom));
     full.style.setProperty("--lyrics-card", rgbStr(card));
-    const darkBg = lumC(top) < 0.45;
-    full.style.setProperty("--lyric-fg", darkBg ? "#ffffff" : "#111111");
-    full.style.setProperty("--lyric-dim", darkBg ? "rgba(255,255,255,.55)" : "rgba(0,0,0,.55)");
+    // 背景は白文字が読める暗さまで落としてあるので、歌詞は常に白系
+    full.style.setProperty("--lyric-fg", "#ffffff");
+    full.style.setProperty("--lyric-dim", "rgba(255,255,255,.55)");
     next.classList.remove("blurBg");
     next.style.backgroundImage = "";
     next.style.background = "linear-gradient(180deg," + rgbStr(top) + "," + rgbStr(bottom) + " 78%)";
@@ -2193,7 +2193,9 @@ $("barCover").addEventListener("load", () => $("barCover").classList.add("loaded
 function setLyricsExpanded(on){
   $("full").classList.toggle("lyricsExpanded", on);
   $("lyricsToggle").textContent = on ? "歌詞を小さく" : "歌詞を大きく";
-  if (on){ autoScrollLyrics = true; requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false)); }
+  if (on){ autoScrollLyrics = true;
+    requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false));
+    setTimeout(() => scrollLyricIntoCenter(lyricIdx, false), 50); }
 }
 function scrollLyricIntoCenter(idx, smooth = true){
   const box = $("lyricsBox");
