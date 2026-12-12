@@ -1146,6 +1146,9 @@ async function importFromPC(addressOverride){
       (errors ? "、" + errors + "曲は失敗" : "");
     pcImportProgressText = resultMsg;
     await loadAll(); render();
+    // 再生中の曲の歌詞が更新されていたら即反映
+    const curT = current();
+    if (curT && updated){ lyrics = parseLRC(curT.lrc || curT.lyricsText || ""); lyricIdx = -1; renderLyrics(); }
     setPcProgress(resultMsg);
     toast(resultMsg);
   } finally {
