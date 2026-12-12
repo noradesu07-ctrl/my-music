@@ -247,23 +247,38 @@ body.paused .eq i{animation-play-state:paused;height:4px}
   mask-image:linear-gradient(180deg,#000 86%,transparent);
   -webkit-mask-image:linear-gradient(180deg,#000 86%,transparent)}
 #lyricsBox::-webkit-scrollbar{display:none}
-#full.lyricsExpanded #fullCoverWrap,#full.lyricsExpanded #fullLyricLine{display:none}
-#full.lyricsExpanded #lyricsBox{height:52dvh;mask-image:none;-webkit-mask-image:none}
-#full.lyricsExpanded #lyricsCard{background:transparent;box-shadow:none;padding-left:2px;padding-right:2px}
-#full.lyricsExpanded #lyricsCardHead .lh{color:#fff}
-#full.lyricsExpanded .lyric{color:rgba(255,255,255,.55);font-size:26px}
-#full.lyricsExpanded .lyric.active{background:linear-gradient(90deg,#fff var(--fill,0%),rgba(255,255,255,.55) var(--fill,0%));
+/* 全画面歌詞オーバーレイ */
+#lyricsFull{position:fixed;inset:0;width:100vw;height:100dvh;z-index:85;display:flex;flex-direction:column;
+  visibility:hidden;opacity:0;transform:translateY(24px);color:#fff;overflow:hidden;
+  background:linear-gradient(180deg,var(--np-top,#54687e),var(--np-bottom,#232f3d) 78%);
+  transition:opacity .3s ease,transform .34s cubic-bezier(.32,.72,.24,1),visibility 0s linear .34s}
+#lyricsFull.open{visibility:visible;opacity:1;transform:none;
+  transition:opacity .3s ease,transform .34s cubic-bezier(.32,.72,.24,1)}
+#lfBlur{position:absolute;inset:0;background-image:var(--ambient,none);background-size:cover;background-position:center;
+  filter:blur(60px) saturate(1.4) brightness(.5);transform:scale(1.25);opacity:.45;pointer-events:none}
+#lfInner{position:relative;z-index:1;flex:1;display:flex;flex-direction:column;min-height:0;
+  max-width:640px;width:100%;margin:0 auto;box-sizing:border-box;
+  padding:calc(10px + env(safe-area-inset-top)) 24px calc(18px + env(safe-area-inset-bottom))}
+#lfTop{display:grid;grid-template-columns:44px 1fr 44px;align-items:center;min-height:44px;flex:none}
+#lfClose{color:#fff;display:flex;align-items:center;justify-content:center;padding:8px;background:none;border:none}
+#lfTitleWrap{text-align:center;min-width:0}
+#lfTitle{font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lfArtist{font-size:13px;color:rgba(255,255,255,.72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lfLyricsWrap{flex:1;min-height:0;display:flex;margin-top:8px}
+#lyricsFull #lyricsBox{flex:1;height:auto;mask-image:none;-webkit-mask-image:none;padding:24px 2px 40px}
+#lyricsFull .lyric{color:rgba(255,255,255,.55);font-size:27px;padding:8px 2px}
+#lyricsFull .lyric.active{background:linear-gradient(90deg,#fff var(--fill,0%),rgba(255,255,255,.55) var(--fill,0%));
   -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-.lyric{font-size:21px;font-weight:800;line-height:1.5;padding:6px 2px;cursor:pointer;
-  color:rgba(0,0,0,.78);opacity:1;filter:none;transform-origin:left center;
-  transition:color .3s ease,transform .3s ease}
-.lyric.active{transform:scale(1.02);
-  background:linear-gradient(90deg,#fff var(--fill,0%),rgba(0,0,0,.78) var(--fill,0%));
-  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-#fullExtra{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:18px}
-#fullExtra .pill.dark{background:rgba(0,0,0,.32);border-color:rgba(255,255,255,.18);color:#fff;
-  padding:8px 13px;font-size:13px}
-#fullExtra select{background:rgba(0,0,0,.32);border-color:rgba(255,255,255,.18);color:#fff;font-size:13px}
+#lfBottom{flex:none;padding-top:10px}
+#lfSeek{width:100%;margin:6px 0;-webkit-appearance:none;appearance:none;height:4px;border-radius:999px;outline:none;cursor:pointer;
+  background:linear-gradient(90deg,#fff var(--p,0%),rgba(255,255,255,.35) var(--p,0%))}
+#lfSeek::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.45)}
+#lfSeek::-moz-range-thumb{width:14px;height:14px;border:none;border-radius:50%;background:#fff}
+#lfTimes{display:flex;justify-content:space-between;color:rgba(255,255,255,.72);font-size:12px}
+#lfPlayRow{display:flex;justify-content:center;margin-top:10px}
+#lfPlay{background:#fff;color:#000;width:68px;height:68px;border-radius:50%;border:none;
+  display:flex;align-items:center;justify-content:center;box-shadow:0 8px 22px rgba(0,0,0,.35)}
+#lfPlay svg{width:32px;height:32px}
 /* キュー */
 #queueSheet{position:fixed;right:14px;bottom:96px;z-index:90;width:min(380px,92vw);max-height:62dvh;
   overflow-y:auto;-webkit-overflow-scrolling:touch;background:rgba(34,34,38,.94);
@@ -521,23 +536,24 @@ body.theme-walkman{--accent:#ffcc00;--grad:linear-gradient(180deg,#1c2a4a,#12121
       <button id="lyricsExpandBtn" aria-label="歌詞を大きく表示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button></div>
     <div id="lyricsBox"></div>
   </div>
-  <div id="fullExtra">
-    <button class="pill dark" id="lyricsToggle">歌詞を大きく</button>
-    <button class="pill dark" id="shareBtn">↗ シェア</button>
-    <button class="pill dark" id="lyricCardBtn">歌詞カード</button>
-    <button class="pill dark" id="radioBtn">📻 曲ラジオ</button>
-    <button class="pill dark" id="offsetMinus">歌詞 -0.5秒</button>
-    <button class="pill dark" id="offsetPlus">歌詞 +0.5秒</button>
-    <select id="speedSel" title="再生速度">
-      <option value="0.75">0.75x</option><option value="1" selected>1x</option>
-      <option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option>
-    </select>
-    <select id="sleepSel" title="スリープタイマー">
-      <option value="0">スリープなし</option><option value="5">5分</option>
-      <option value="15">15分</option><option value="30">30分</option><option value="60">60分</option>
-    </select>
-  </div>
   </div></div>
+</div>
+
+<div id="lyricsFull" aria-hidden="true">
+  <div id="lfBlur"></div>
+  <div id="lfInner">
+    <div id="lfTop">
+      <button id="lfClose" aria-label="歌詞を閉じる"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8l8 8 8-8"/></svg></button>
+      <div id="lfTitleWrap"><div id="lfTitle"></div><div id="lfArtist"></div></div>
+      <span></span>
+    </div>
+    <div id="lfLyricsWrap"></div>
+    <div id="lfBottom">
+      <input type="range" id="lfSeek" min="0" max="1000" value="0">
+      <div id="lfTimes"><span id="lfCur">0:00</span><span id="lfDur">-0:00</span></div>
+      <div id="lfPlayRow"><button id="lfPlay" aria-label="再生/一時停止"></button></div>
+    </div>
+  </div>
 </div>
 
 <div id="installBanner" role="dialog" aria-label="ホーム画面に追加">
@@ -580,7 +596,7 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 let tracks = [], playlists = [], view = "home", detail = null;
 let queue = [], qIndex = -1, currentId = null, shuffle = false, repeat = 0; // 0:なし 1:全曲 2:1曲
 let sortMode = localStorage.getItem("mymusic-sort") || "added";
-let lyrics = [], lyricIdx = -1, autoScrollLyrics = true, sleepTimer = null, emblaApis = [], sortableQ = null;
+let lyrics = [], lyricIdx = -1, autoScrollLyrics = true, emblaApis = [], sortableQ = null;
 const audio = $("audio"), audioNext = $("audioNext");
 const coverURLs = new Map();
 function coverURL(t){
@@ -1961,7 +1977,6 @@ async function playCurrent(){
   if (audio._url) URL.revokeObjectURL(audio._url);
   audio._url = URL.createObjectURL(t.blob);
   audio.src = audio._url;
-  audio.playbackRate = parseFloat($("speedSel").value);
   await audio.play().catch(() => {});
   t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now();
   db.tracks.update(t.id, { plays: t.plays, lastPlayed: t.lastPlayed }).catch(() => {});
@@ -2041,7 +2056,7 @@ const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 const ICON_PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
 function syncCtl(){
   const icon = audio.paused ? ICON_PLAY : ICON_PAUSE;
-  $("playBtn").innerHTML = icon; $("fullPlay").innerHTML = icon;
+  $("playBtn").innerHTML = icon; $("fullPlay").innerHTML = icon; $("lfPlay").innerHTML = icon;
   $("shuffleBtn").classList.toggle("on", shuffle);
   $("fShuffle").classList.toggle("on", shuffle);
   // リピート: なし=白・点なし / 全曲=緑+下に丸 / 1曲=緑+「1」+下に丸
@@ -2065,19 +2080,6 @@ async function toggleLike(id){
   syncCtl(); render();
 }
 $("likeBtn").onclick = $("fullLike").onclick = () => { if (currentId) toggleLike(currentId); };
-$("speedSel").onchange = e => { audio.playbackRate = parseFloat(e.target.value); };
-$("sleepSel").onchange = e => {
-  clearTimeout(sleepTimer);
-  const min = +e.target.value;
-  if (!min) return;
-  toast(min + "分後に止まるよ");
-  sleepTimer = setTimeout(() => {
-    const fade = setInterval(() => {
-      audio.volume = Math.max(0, audio.volume - 0.05);
-      if (audio.volume <= 0){ clearInterval(fade); audio.pause(); audio.volume = 1; }
-    }, 300);
-  }, min * 60000);
-};
 
 /* ---------- Now Playing / 歌詞 ---------- */
 function updateNowPlaying(t){
@@ -2085,6 +2087,8 @@ function updateNowPlaying(t){
   $("barArtist").textContent = t.artist;
   $("fullTitle").textContent = t.title;
   $("fullArtist").textContent = t.artist;
+  $("lfTitle").textContent = t.title;
+  $("lfArtist").textContent = t.artist;
   $("fullContext").textContent = contextLabel || t.album || "MyMusic";
   $("fullQualityText").textContent = qualityLabel(t);
   $("fullCover").classList.toggle("canvasOn", !!settings.canvas);
@@ -2142,6 +2146,8 @@ function applyJacketColors(base, coverUrl){
     const card = darkenTo(lightenTo(mixC(base, [255, 255, 255], 0.30), 0.42), 0.68);
     full.style.setProperty("--np-top", rgbStr(top));
     full.style.setProperty("--np-bottom", rgbStr(bottom));
+    document.documentElement.style.setProperty("--np-top", rgbStr(top));
+    document.documentElement.style.setProperty("--np-bottom", rgbStr(bottom));
     full.style.setProperty("--lyrics-card", rgbStr(card));
     // 背景は白文字が読める暗さまで落としてあるので、歌詞は常に白系
     full.style.setProperty("--lyric-fg", "#ffffff");
@@ -2190,12 +2196,28 @@ $("fullCover").addEventListener("load", () => {
   applyJacketColors(base, $("fullCover").src);
 });
 $("barCover").addEventListener("load", () => $("barCover").classList.add("loaded"));
-function setLyricsExpanded(on){
-  $("full").classList.toggle("lyricsExpanded", on);
-  $("lyricsToggle").textContent = on ? "歌詞を小さく" : "歌詞を大きく";
-  if (on){ autoScrollLyrics = true;
-    requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false));
-    setTimeout(() => scrollLyricIntoCenter(lyricIdx, false), 50); }
+let lyricsFullOpen = false;
+function openLyricsFull(){
+  if (lyricsFullOpen) return;
+  lyricsFullOpen = true;
+  const t = current();
+  if (t){ $("lfTitle").textContent = t.title; $("lfArtist").textContent = t.artist; }
+  $("lfLyricsWrap").appendChild($("lyricsBox"));
+  const ov = $("lyricsFull");
+  ov.classList.add("open"); ov.setAttribute("aria-hidden", "false");
+  autoScrollLyrics = true;
+  syncCtl();
+  requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false));
+  setTimeout(() => scrollLyricIntoCenter(lyricIdx, false), 60);
+}
+function closeLyricsFull(){
+  if (!lyricsFullOpen) return;
+  lyricsFullOpen = false;
+  $("lyricsCard").appendChild($("lyricsBox"));
+  const ov = $("lyricsFull");
+  ov.classList.remove("open"); ov.setAttribute("aria-hidden", "true");
+  autoScrollLyrics = true;
+  requestAnimationFrame(() => scrollLyricIntoCenter(lyricIdx, false));
 }
 function scrollLyricIntoCenter(idx, smooth = true){
   const box = $("lyricsBox");
@@ -2220,10 +2242,10 @@ function renderLyrics(){
         requestAnimationFrame(() => scrollLyricIntoCenter(+el.dataset.i)); }
     });
 }
-$("lyricsToggle").onclick = () =>
-  setLyricsExpanded(!$("full").classList.contains("lyricsExpanded"));
-$("lyricsExpandBtn").onclick = () =>
-  setLyricsExpanded(!$("full").classList.contains("lyricsExpanded"));
+$("lyricsExpandBtn").onclick = e => { e.stopPropagation(); openLyricsFull(); };
+$("lyricsCardHead").onclick = openLyricsFull;
+$("lfClose").onclick = closeLyricsFull;
+$("lfPlay").onclick = togglePlay;
 let lyricDragMoved = false, lyricPointerY = null;
 (() => {
   const box = $("lyricsBox");
@@ -2241,14 +2263,6 @@ let lyricDragMoved = false, lyricPointerY = null;
 $("fullMenuBtn").onclick = () => { if (currentId) openMenu({ dataset: { id: currentId } }); };
 $("fullShareBtn").onclick = () => shareTrack(current());
 $("fullQueueBtn").onclick = () => { renderQueue(); $("queueSheet").classList.toggle("open"); };
-async function adjustOffset(delta){
-  const t = current(); if (!t) return;
-  t.offset = Math.round(((t.offset || 0) + delta) * 10) / 10;
-  await db.tracks.update(t.id, { offset: t.offset }).catch(() => {});
-  toast("歌詞タイミング " + (t.offset > 0 ? "+" : "") + t.offset + "秒（この曲だけ記憶）");
-}
-$("offsetMinus").onclick = () => adjustOffset(-0.5);
-$("offsetPlus").onclick = () => adjustOffset(0.5);
 
 /* ---------- 進捗・歌詞追従（毎フレーム） ---------- */
 function tick(){
@@ -2278,11 +2292,13 @@ function tick(){
   if (d && isFinite(d)){
     const p = t / d;
     $("barProgress").style.transform = "scaleX(" + p + ")";
-    if (!seeking){ $("seek").value = p * 1000; $("fullSeek").value = p * 1000; }
+    if (!seeking){ $("seek").value = p * 1000; $("fullSeek").value = p * 1000; $("lfSeek").value = p * 1000; }
     $("seek").style.setProperty("--p", (p * 100) + "%");
     $("fullSeek").style.setProperty("--p", (p * 100) + "%");
-    $("curTime").textContent = fmt(t); $("fCur").textContent = fmt(t);
+    $("lfSeek").style.setProperty("--p", (p * 100) + "%");
+    $("curTime").textContent = fmt(t); $("fCur").textContent = fmt(t); $("lfCur").textContent = fmt(t);
     $("durTime").textContent = fmt(d); $("fDur").textContent = "-" + fmt(Math.max(0, d - t));
+    $("lfDur").textContent = "-" + fmt(Math.max(0, d - t));
     if ("mediaSession" in navigator && navigator.mediaSession.setPositionState){
       try { navigator.mediaSession.setPositionState(
         { duration: d, playbackRate: audio.playbackRate, position: Math.min(t, d) }); } catch (e) {}
@@ -2321,7 +2337,7 @@ function tick(){
   requestAnimationFrame(tick);
 }
 let seeking = false;
-[["seek"], ["fullSeek"]].forEach(([id]) => {
+[["seek"], ["fullSeek"], ["lfSeek"]].forEach(([id]) => {
   const el = $(id);
   el.addEventListener("pointerdown", () => seeking = true);
   el.addEventListener("change", () => {
@@ -2333,7 +2349,7 @@ requestAnimationFrame(tick);
 
 /* ---------- 全画面・ジェスチャー ---------- */
 function openFull(){ $("full").classList.add("open"); }
-function closeFull(){ $("full").classList.remove("open"); }
+function closeFull(){ closeLyricsFull(); $("full").classList.remove("open"); }
 $("barInfo").onclick = openFull;
 $("fullBtn").onclick = openFull;
 $("closeFull").onclick = closeFull;
@@ -2554,10 +2570,6 @@ function exportBackup(){
   toast("バックアップを書き出したよ（曲ファイル自体は含まない）");
 }
 
-$("shareBtn").onclick = () => shareTrack(current());
-$("lyricCardBtn").onclick = makeLyricCard;
-$("radioBtn").onclick = () => { const t = current(); if (!t) return;
-  playList(radioIds(t, 25), 0, t.title + " のラジオ"); toast("📻 ラジオ再生するよ"); };
 $("clearQueue").onclick = () => {
   queue = currentId ? [currentId] : []; qIndex = currentId ? 0 : -1;
   renderQueue(); toast("キューをクリアしたよ"); };
@@ -2568,7 +2580,7 @@ document.addEventListener("keydown", e => {
   if (e.code === "Space"){ e.preventDefault(); togglePlay(); }
   else if (e.code === "ArrowRight") audio.currentTime += 10;
   else if (e.code === "ArrowLeft") audio.currentTime -= 10;
-  else if (e.code === "ArrowDown") closeFull();
+  else if (e.code === "ArrowDown"){ if (lyricsFullOpen) closeLyricsFull(); else closeFull(); }
 });
 
 /* ---------- 起動 ---------- */
