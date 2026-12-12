@@ -524,18 +524,56 @@ body.theme-ipod .card:hover,body.theme-ipod .row:hover{background:rgba(0,0,0,.06
   .tileGrid{grid-template-columns:1fr 1fr}
 }
 
+
+/* ===== v19 bottom area Spotify-exact, no emoji icons ===== */
+.navbtn svg{width:22px;height:22px;flex:none}
+#barRight .ctl svg,#likeBtn svg{width:22px;height:22px}
+#likeBtn.liked{color:var(--green)}
+.noimg svg,.ph svg{width:38%;height:38%;max-width:44px;max-height:44px;color:rgba(255,255,255,.55)}
+.likedCover svg{width:42%;height:42%;color:#fff}
+.iconbtn svg{width:20px;height:20px;vertical-align:middle}
+@media(max-width:760px){
+  #content{padding-bottom:calc(168px + var(--safe-bottom))}
+  #bar{left:8px;right:8px;bottom:calc(58px + var(--safe-bottom));height:56px;
+    grid-template-columns:minmax(0,1fr) auto;gap:4px;padding:8px;border-radius:8px;
+    background:var(--bar-bg,#282828);backdrop-filter:none;-webkit-backdrop-filter:none;
+    border:none;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
+  #barInfo{gap:10px}
+  #barCover{width:40px;height:40px;border-radius:4px}
+  #barTitle{font-size:14px;font-weight:700;line-height:1.25}
+  #barArtist{font-size:13px;line-height:1.25}
+  #barCenter{min-width:0;flex-direction:row}
+  #barCenter>div:first-child{display:flex;align-items:center}
+  #shuffleBtn,#prevBtn,#repeatBtn,#seekRow,#barRight{display:none!important}
+  #playBtn{background:none;color:#fff;width:44px;height:44px}
+  #playBtn svg{width:28px;height:28px}
+  #nextBtn{color:#fff;width:44px;height:44px;padding:0}
+  #nextBtn svg{width:26px;height:26px}
+  #barProgressWrap{bottom:0;top:auto;left:0;right:0;height:2px;background:rgba(255,255,255,.22)}
+  #barProgress{background:#fff}
+  #tabs{height:calc(58px + var(--safe-bottom));padding:26px 4px calc(4px + var(--safe-bottom));
+    align-items:flex-end;background:linear-gradient(to top,#000 0,#000 58%,rgba(0,0,0,.72) 78%,transparent 100%)}
+  #tabs button{color:#b3b3b3;font-size:10px;font-weight:400;line-height:1.2;padding:2px 0 0;
+    display:flex;flex-direction:column;align-items:center;gap:3px;min-height:48px;justify-content:flex-end}
+  #tabs button.on{color:#fff;font-weight:700}
+  #tabs .ic{display:block;width:24px;height:24px;margin:0}
+  #tabs .ic svg{width:24px;height:24px;display:block}
+  #tabs button.on .ic svg{fill:currentColor}
+  body.theme-ipod #tabs button{color:#555}
+  body.theme-ipod #tabs button.on{color:#111}
+}
 </style>
 </head>
 <body class="paused">
 <div id="app">
   <aside id="side">
-    <div class="logo">🎵 MyMusic</div>
-    <button class="navbtn" data-view="home">🏠 ホーム</button>
-    <button class="navbtn" data-view="search">🔍 検索</button>
-    <button class="navbtn" data-view="library">📚 ライブラリ</button>
-    <button class="navbtn" data-view="liked">♥ お気に入り</button>
-    <button class="navbtn" data-view="stats">👤 プロフィール</button>
-    <button class="navbtn" data-view="settings">⚙️ 設定</button>
+    <div class="logo">MyMusic</div>
+    <button class="navbtn" data-view="home"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg>ホーム</button>
+    <button class="navbtn" data-view="search"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>検索</button>
+    <button class="navbtn" data-view="library"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16"/><path d="m14 5 4.5-1.2L22 19l-4.5 1.2z"/></svg>ライブラリ</button>
+    <button class="navbtn" data-view="liked"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg>お気に入り</button>
+    <button class="navbtn" data-view="stats"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5"/></svg>プロフィール</button>
+    <button class="navbtn" data-view="settings"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>設定</button>
     <div class="sideHead">プレイリスト</div>
     <div id="plList"></div>
     <button class="plbtn" id="newPl">＋ 新規プレイリスト</button>
@@ -576,23 +614,23 @@ body.theme-ipod .card:hover,body.theme-ipod .row:hover{background:rgba(0,0,0,.06
       <input type="range" id="seek" min="0" max="1000" value="0"><span id="durTime">0:00</span></div>
   </div>
   <div id="barRight">
-    <button class="ctl" id="likeBtn" title="お気に入り">♡</button>
-    <button class="ctl" id="queueBtn" title="キュー">☰</button>
-    <button class="ctl" id="fullBtn" title="全画面">⛶</button>
+    <button class="ctl" id="likeBtn" title="お気に入り" aria-label="お気に入り"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg></button>
+    <button class="ctl" id="queueBtn" title="キュー" aria-label="キュー"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h13M4 12h13M4 18h8"/><path d="M17.5 15.5 21 18l-3.5 2.5z" fill="currentColor" stroke="none"/></svg></button>
+    <button class="ctl" id="fullBtn" title="全画面" aria-label="全画面"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
   </div>
 </div>
 
 <nav id="tabs">
-  <button data-view="home"><span class="ic">🏠</span>ホーム</button>
-  <button data-view="search"><span class="ic">🔍</span>検索</button>
-  <button data-view="library"><span class="ic">📚</span>ライブラリ</button>
-  <button data-view="liked"><span class="ic">♥</span>お気に入り</button>
-  <button data-view="stats"><span class="ic">👤</span>自分</button>
+  <button data-view="home"><span class="ic"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg></span>ホーム</button>
+  <button data-view="search"><span class="ic"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>検索</button>
+  <button data-view="library"><span class="ic"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M9 4v16"/><path d="m14 5 4.5-1.2L22 19l-4.5 1.2z"/></svg></span>ライブラリ</button>
+  <button data-view="liked"><span class="ic"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg></span>お気に入り</button>
+  <button data-view="stats"><span class="ic"><svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5"/></svg></span>自分</button>
 </nav>
 
 <div id="queueSheet">
   <div style="display:flex;justify-content:space-between;align-items:center">
-    <b>再生キュー</b><span><button class="pill dark" id="clearQueue">クリア</button> <span class="sub">≡ ドラッグで並び替え</span></span>
+    <b>再生キュー</b><span><button class="pill dark" id="clearQueue">クリア</button> <span class="sub">ドラッグで並び替え</span></span>
   </div>
   <div id="queueList"></div>
 </div>
@@ -655,7 +693,7 @@ body.theme-ipod .card:hover,body.theme-ipod .row:hover{background:rgba(0,0,0,.06
 </div>
 
 <div id="installBanner" role="dialog" aria-label="ホーム画面に追加">
-  <button id="installClose" aria-label="閉じる">✕</button>
+  <button id="installClose" aria-label="閉じる">×</button>
   <h3>アプリみたいに全画面で使うには</h3>
   <ol>
     <li>Safariの<b>共有ボタン</b>（□に↑）をタップ</li>
@@ -881,7 +919,7 @@ function pcImportBtnLabel(){
   if (cancel) cancel.style.display = pcImporting ? "" : "none";
 }
 function pcImportBtnHTML(){
-  return `<button class="pill pcImportBtn">🖥 PCから取り込む</button>`;
+  return `<button class="pill pcImportBtn">PCから取り込む</button>`;
 }
 function bindPcImport(c){
   c.querySelectorAll(".pcImportBtn").forEach(b => b.onclick = () => {
@@ -1245,12 +1283,12 @@ function genMixes(){
   return genPlaylists;
 }
 function collageHTML(list, liked){
-  if (liked) return `<div class="collage likedCover">♥</div>`;
+  if (liked) return `<div class="collage likedCover"><svg class="" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg></div>`;
   const covers = [];
   for (const t of list){ const u = coverURL(t);
     if (u && !covers.includes(u)) covers.push(u);
     if (covers.length >= 4) break; }
-  if (!covers.length) return `<div class="collage"><div class="ph">🎵</div><div class="ph">🎧</div><div class="ph">💿</div><div class="ph">🎤</div></div>`;
+  if (!covers.length) return `<div class="collage"><div class="ph"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div><div class="ph"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div><div class="ph"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div><div class="ph"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div></div>`;
   while (covers.length < 4) covers.push(covers[covers.length - 1]);
   return `<div class="collage">${covers.map(u => `<img src="${u}" alt="" loading="lazy" decoding="async">`).join("")}</div>`;
 }
@@ -1264,7 +1302,7 @@ function genCardHTML(key, g){
 function imgTag(t, cls){
   const u = coverURL(t);
   return u ? `<img class="${cls || ""}" src="${u}" alt="" loading="lazy" decoding="async">`
-           : `<div class="noimg ${cls || ""}">🎵</div>`;
+           : `<div class="noimg ${cls || ""}"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>`;
 }
 function rowHTML(t, listIds, inPlaylist){
   const playing = t.id === currentId;
@@ -1275,9 +1313,9 @@ function rowHTML(t, listIds, inPlaylist){
       <div class="rSub">${esc(t.artist)}${t.album ? " ・ " + esc(t.album) : ""}</div>
     </div>
     <span class="sub">${fmt(t.duration)}</span>
-    <button class="iconbtn likeBtn ${t.liked ? "liked" : ""}" data-like="${t.id}" title="お気に入り">${t.liked ? "♥" : "♡"}</button>
+    <button class="iconbtn likeBtn ${t.liked ? "liked" : ""}" data-like="${t.id}" title="お気に入り">${t.liked ? '<svg class="" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg>' : '<svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg>'}</button>
     <button class="iconbtn queueBtn" data-queue="${t.id}" title="次に再生">⏭</button>
-    ${inPlaylist ? `<button class="iconbtn" data-remove-pl="${t.id}" title="プレイリストから外す">✕</button>` : ""}
+    ${inPlaylist ? `<button class="iconbtn" data-remove-pl="${t.id}" title="プレイリストから外す">×</button>` : ""}
   </div>`;
 }
 function cardHTML(t){
@@ -1331,12 +1369,12 @@ function render(){
       const genres = [...new Set(list.map(t => t.genre).filter(Boolean))];
       const related = [...new Set(vis().filter(t => t.artist !== detail.name &&
         genres.includes(t.genre)).map(t => t.artist))].slice(0, 10);
-      headHTML = `${list[0] ? imgTag(list[0]) : '<div class="noimg">🎤</div>'}
+      headHTML = `${list[0] ? imgTag(list[0]) : '<div class="noimg"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>'}
         <div><div class="sub">アーティスト</div><h1>${esc(detail.name)}</h1>
         <div class="sub">あなたの再生 ${mine}回 ・ ${list.length}曲${genres.length ? " ・ " + esc(genres.join(" / ")) : ""}</div>
         <div class="toolbar"><button class="pill ${following ? "dark" : ""}" id="followBtn">
           ${following ? "フォロー中" : "フォローする"}</button>
-          <button class="pill dark" id="pinBtn">${pins.includes("artist:" + detail.name) ? "📌 ピン留め中" : "📌 ピン留め"}</button></div></div>`;
+          <button class="pill dark" id="pinBtn">${pins.includes("artist:" + detail.name) ? "ピン留め中" : "ピン留め"}</button></div></div>`;
       extraHTML = `<h2>人気曲トップ5</h2>` +
         list.slice(0, 5).map((t, i) => rowHTML(t, ids)).join("") +
         (albums.length ? `<h2>ディスコグラフィー</h2><div class="embla"><div class="embla__container">` +
@@ -1351,10 +1389,10 @@ function render(){
       const year = head && head.year ? String(head.year).slice(0, 4) : "";
       const more = [...new Map(vis().filter(t => head && t.artist === head.artist &&
         t.album && t.album !== detail.name).map(t => [t.album, t])).values()];
-      headHTML = `${head ? imgTag(head) : '<div class="noimg">💿</div>'}
+      headHTML = `${head ? imgTag(head) : '<div class="noimg"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>'}
         <div><div class="sub">アルバム</div><h1>${esc(detail.name)}</h1>
         <div class="sub">${head ? esc(head.artist) : ""}${year ? " ・ " + year : ""} ・ ${list.length}曲 ・ ${totalLabel}</div>
-        <div class="toolbar"><button class="pill dark" id="pinBtn">${pins.includes("album:" + detail.name) ? "📌 ピン留め中" : "📌 ピン留め"}</button></div></div>`;
+        <div class="toolbar"><button class="pill dark" id="pinBtn">${pins.includes("album:" + detail.name) ? "ピン留め中" : "ピン留め"}</button></div></div>`;
       extraHTML = (head ? `<div class="sub" style="margin:10px 0">クレジット：${esc(head.artist)} / ${esc(detail.name)}${year ? " / " + year : ""}${head.genre ? " / " + esc(head.genre) : ""}</div>` : "") +
         (more.length ? `<h2>${esc(head.artist)} の他のアルバム</h2><div class="embla"><div class="embla__container">` +
           more.map(t => `<button class="card" data-album="${esc(t.album)}">${imgTag(t)}
@@ -1373,12 +1411,12 @@ function render(){
         <div><div class="sub">プレイリスト</div><h1>${esc(detail.name)}</h1>
         <div class="sub">${list.length}曲 ・ ${totalLabel}</div>
         <div class="toolbar">
-          <button class="pill dark" id="pinBtn">${pins.includes("pl:" + detail.id) ? "📌 ピン留め中" : "📌 ピン留め"}</button>
+          <button class="pill dark" id="pinBtn">${pins.includes("pl:" + detail.id) ? "ピン留め中" : "ピン留め"}</button>
           <button class="pill dark" id="renamePlBtn">名前を変更</button>
           <button class="pill dark" id="deletePlBtn">削除</button>
         </div></div>`;
       const sugg = enhanceSuggestions(ids, 5);
-      extraHTML = sugg.length ? `<h2>✨ おすすめを追加（Enhance）</h2>` + sugg.map(t =>
+      extraHTML = sugg.length ? `<h2>おすすめを追加（Enhance）</h2>` + sugg.map(t =>
         `<div class="enhanceRow">${imgTag(t)}<div class="meta" style="flex:1;min-width:0">
           <div class="rTitle">${esc(t.title)}</div><div class="rSub">${esc(t.artist)}</div></div>
           <button class="iconbtn" data-enhance="${t.id}" title="追加">＋</button></div>`).join("") : "";
@@ -1392,8 +1430,8 @@ function render(){
     html = `<button class="pill dark" id="backBtn">← 戻る</button>
       <div class="detailHead">${headHTML}</div>
       <div class="toolbar"><button class="bigPlay" id="playAll">▶</button>
-      <button class="pill dark" id="shuffleAll">🔀 シャッフル再生</button>
-      <button class="pill dark" id="smartShuffleAll">✨ スマートシャッフル</button></div>
+      <button class="pill dark" id="shuffleAll">シャッフル再生</button>
+      <button class="pill dark" id="smartShuffleAll">スマートシャッフル</button></div>
       ${extraHTML}
       ${rowList.map(t => rowHTML(t, ids, detail.type === "playlist")).join("") ||
         '<div class="empty">曲がないよ</div>'}`;
@@ -1473,10 +1511,10 @@ function render(){
       const jump = [...new Map(recent.filter(t => t.album).map(t => [t.album, t])).values()];
       body = (shortcuts.length ? `<div class="shortcutGrid">` + shortcuts.slice(0, 8).map((sc, i) =>
           `<button class="shortcut" data-shortcut="${i}">
-            ${sc.kind === "liked" ? `<span class="scImg collage likedCover" style="font-size:24px">♥</span>`
+            ${sc.kind === "liked" ? `<span class="scImg collage likedCover" ><svg class="" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg></span>`
               : sc.list[0] && coverURL(sc.list[0])
                 ? `<img class="scImg" src="${coverURL(sc.list[0])}" alt="" loading="lazy" decoding="async">`
-                : `<span class="scImg collage"><span class="ph">🎵</span></span>`}
+                : `<span class="scImg collage"><span class="ph"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></span></span>`}
             <span class="scT">${esc(sc.title)}</span></button>`).join("") + `</div>` : "") +
         shelf("Jump back in（続きを聴く）", recent) +
         (jump.length ? `<h2>最近のアルバム</h2><div class="embla"><div class="embla__container">` +
@@ -1543,9 +1581,9 @@ function searchHTML(){
       .filter(Boolean).map(y => Math.floor(y / 10) * 10))].sort();
     return `<h1>検索</h1>` +
       (recentSearches.length ? `<h2>最近の検索</h2>` + recentSearches.map(r =>
-        `<div class="enhanceRow"><span>🕘</span>
+        `<div class="enhanceRow"><span></span>
           <button style="flex:1;text-align:left;font-weight:700" data-recent="${esc(r)}">${esc(r)}</button>
-          <button class="iconbtn" data-del-recent="${esc(r)}">✕</button></div>`).join("") +
+          <button class="iconbtn" data-del-recent="${esc(r)}">×</button></div>`).join("") +
         `<button class="pill dark" id="clearRecent">履歴を全部消す</button>` : "") +
       (genres.length ? `<h2>ジャンルから探す</h2><div class="tileGrid">` +
         genres.map((g, i) => `<button class="tile" data-genre="${esc(g)}"
@@ -1588,7 +1626,7 @@ function searchHTML(){
       : `<div class="empty">曲が見つからなかったよ</div>`);
   if ((searchFilter === "all" || searchFilter === "artist") && artistsHit.length)
     html += `<h2>アーティスト</h2><div class="chips">` +
-      artistsHit.map(a => `<button class="chip" data-artist="${esc(a)}">🎤 ${esc(a)}</button>`).join("") + `</div>`;
+      artistsHit.map(a => `<button class="chip" data-artist="${esc(a)}">${esc(a)}</button>`).join("") + `</div>`;
   if ((searchFilter === "all" || searchFilter === "album") && albumsHit.length)
     html += `<h2>アルバム</h2><div class="embla"><div class="embla__container">` +
       albumsHit.map(t => `<button class="card" data-album="${esc(t.album)}">${imgTag(t)}
@@ -1600,7 +1638,7 @@ function searchHTML(){
         <button style="flex:1;text-align:left;font-weight:700" data-open-pl="${pl.id}">${esc(pl.name)}</button>
         <span class="sub">${(pl.ids || []).length}曲</span></div>`).join("");
   if (searchFilter === "all" && lyricHit.length)
-    html += `<h2>🎤 歌詞に含まれる曲</h2>` +
+    html += `<h2>歌詞に含まれる曲</h2>` +
       lyricHit.map(t => rowHTML(t, lyricHit.map(x => x.id))).join("");
   return html;
 }
@@ -1639,7 +1677,7 @@ function libraryHTML(likedOnly){
         <option value="added">追加順</option><option value="title">曲名順</option>
         <option value="artist">アーティスト順</option><option value="plays">再生回数順</option>
       </select>
-      <button class="pill dark" id="gridToggle">${libGrid ? "☰ リスト表示" : "▦ グリッド表示"}</button>
+      <button class="pill dark" id="gridToggle">${libGrid ? "リスト表示" : "グリッド表示"}</button>
       <button class="pill dark" id="newPl2">＋ プレイリスト作成</button>
       <button class="pill dark" id="m3uBtn">M3U書き出し</button>
       <button class="pill dark" id="backupBtn">バックアップ</button>
@@ -1649,21 +1687,21 @@ function libraryHTML(likedOnly){
     (pins.includes(b.pinKey) ? 1 : 0) - (pins.includes(a.pinKey) ? 1 : 0));
   const plCards = pinFirst(playlists.map(p => ({ pinKey: "pl:" + p.id, p }))).map(({ p }) =>
     `<button class="card" data-open-pl="${p.id}">${collageHTML((p.ids || []).map(byId).filter(Boolean))}
-      <div class="t">${pins.includes("pl:" + p.id) ? "📌 " : ""}${esc(p.name)}</div>
+      <div class="t">${pins.includes("pl:" + p.id) ? "" : ""}${esc(p.name)}</div>
       <div class="a">プレイリスト ・ ${(p.ids || []).length}曲</div></button>`);
   const albumCards = pinFirst([...new Map(all.filter(t => t.album)
     .map(t => [t.album, t])).values()].map(t => ({ pinKey: "album:" + t.album, t })))
     .map(({ t }) => `<button class="card" data-album="${esc(t.album)}">${imgTag(t)}
-      <div class="t">${pins.includes("album:" + t.album) ? "📌 " : ""}${esc(t.album)}</div>
+      <div class="t">${pins.includes("album:" + t.album) ? "" : ""}${esc(t.album)}</div>
       <div class="a">アルバム ・ ${esc(t.artist)}</div></button>`);
   const artistCards = pinFirst([...new Set(all.map(t => t.artist))]
     .map(a => ({ pinKey: "artist:" + a, a }))).map(({ a }) => {
       const t = all.find(x => x.artist === a);
       return `<button class="card" data-artist="${esc(a)}">${t ? imgTag(t) : ""}
-        <div class="t">${pins.includes("artist:" + a) ? "📌 " : ""}${esc(a)}</div>
+        <div class="t">${pins.includes("artist:" + a) ? "" : ""}${esc(a)}</div>
         <div class="a">アーティスト${follows.includes(a) ? " ・ フォロー中" : ""}</div></button>`; });
   const likedCard = `<button class="card" id="likedCard">${collageHTML(liked, true)}
-    <div class="t">${pins.includes("liked") ? "📌 " : ""}お気に入りの曲</div>
+    <div class="t">${pins.includes("liked") ? "" : ""}お気に入りの曲</div>
     <div class="a">プレイリスト ・ ${liked.length}曲</div></button>`;
   const wrapCards = cards => libGrid
     ? `<div class="libGrid">${cards.join("")}</div>`
@@ -1671,9 +1709,9 @@ function libraryHTML(likedOnly){
   if (likedOnly || libFilter === "liked"){
     const list = sorted(liked);
     html += `<div class="toolbar"><button class="bigPlay" id="playAll">▶</button>
-      <button class="pill dark" id="smartShuffleLib">✨ スマートシャッフル</button></div>` +
+      <button class="pill dark" id="smartShuffleLib">スマートシャッフル</button></div>` +
       (list.length ? list.map(t => rowHTML(t, list.map(x => x.id))).join("")
-        : `<div class="empty">お気に入りがまだないよ。曲の ♡ を押してみて</div>`);
+        : `<div class="empty">お気に入りがまだないよ。曲の を押してみて</div>`);
   } else if (libFilter === "playlist"){
     html += plCards.length ? wrapCards(plCards) : `<div class="empty">プレイリストがないよ</div>`;
   } else if (libFilter === "album"){
@@ -1684,7 +1722,7 @@ function libraryHTML(likedOnly){
     const list = sorted(all);
     html += `<h2>コレクション</h2>` + wrapCards([likedCard, ...plCards, ...albumCards.slice(0, 12)]) +
       `<h2>全曲</h2><div class="toolbar"><button class="bigPlay" id="playAll">▶</button>
-      <button class="pill dark" id="smartShuffleLib">✨ スマートシャッフル</button></div>` +
+      <button class="pill dark" id="smartShuffleLib">スマートシャッフル</button></div>` +
       (list.length ? list.map(t => rowHTML(t, list.map(x => x.id))).join("")
         : `<div class="empty">曲がないよ</div>`);
   }
@@ -1758,9 +1796,9 @@ function statsHTML(){
       <div><h1 style="margin:0">${esc(profileName)}</h1>
       <div class="sub">フォロー中 ${follows.length}アーティスト ・ プレイリスト ${playlists.length}個</div>
       <div class="toolbar"><button class="pill dark" id="editName">名前を変更</button>
-      <button class="pill" id="wrappedCardBtn">🎁 Wrappedカードを作る</button></div>
+      <button class="pill" id="wrappedCardBtn">Wrappedカードを作る</button></div>
       <div class="toolbar">${pcImportBtnHTML()}
-      <button class="pill dark" id="settingsBtn">⚙️ 設定</button></div></div>
+      <button class="pill dark" id="settingsBtn">設定</button></div></div>
     </div>
     <div class="statCards">
       <div class="statCard"><div class="num">${tracks.length}</div><div class="sub">曲数</div></div>
@@ -1839,7 +1877,7 @@ function settingsHTML(){
       <div class="desc">PCで pc-music-server.py を起動してから押してね。ZIP展開なしで1曲ずつ入る。
       iPhoneで http://&lt;PCのTailscale IP&gt;:8765/app を開いて、そっちから押すとアドレス入力なしで取り込めるよ</div></div></div>
     <div class="toolbar">
-      <button class="pill dark pcImportBtn">🖥 PCから取り込む</button>
+      <button class="pill dark pcImportBtn">PCから取り込む</button>
     </div>
     <h2>データ</h2>
     <div class="setRow"><div><div class="lab">保存容量</div>
@@ -1847,7 +1885,7 @@ function settingsHTML(){
       <div class="storageBar"><i id="storageFill" style="width:0%"></i></div></div></div>
     <div class="toolbar">
       <button class="pill dark" id="backupBtn2">バックアップ書き出し</button>
-      <a class="pill dark" href="rescue.html" style="text-decoration:none">🛟 救済ページ</a>
+      <a class="pill dark" href="rescue.html" style="text-decoration:none">救済ページ</a>
     </div>
     <h2>このアプリについて</h2>
     <div class="sub" style="line-height:1.9">
@@ -1897,7 +1935,7 @@ async function shareText(title, text){
 }
 function shareTrack(t){
   if (!t) return;
-  shareText(t.title, "🎵 " + t.title + " - " + t.artist +
+  shareText(t.title, "" + t.title + " - " + t.artist +
     (t.album ? "（" + t.album + "）" : "") + " をMyMusicで聴いてるよ");
 }
 function canvasToShare(canvas, filename, title){
@@ -1940,7 +1978,7 @@ function makeLyricCard(){
   ctx.font = "400 38px sans-serif"; ctx.fillStyle = "#ccc";
   ctx.fillText(t.artist + (t.album ? " ・ " + t.album : ""), 90, 940);
   ctx.font = "700 32px sans-serif"; ctx.fillStyle = "#888";
-  ctx.fillText("🎵 MyMusic", 90, 1010);
+  ctx.fillText("MyMusic", 90, 1010);
   canvasToShare(cv, "mymusic-lyric.png", t.title);
 }
 function makeWrappedCard(){
@@ -1970,7 +2008,7 @@ function makeWrappedCard(){
   row("一番聴いた曲", top ? top.title + " - " + top.artist : "-");
   row("一番聴いたアーティスト", topArtist);
   ctx.font = "700 34px sans-serif"; ctx.fillStyle = "rgba(0,0,0,.6)";
-  ctx.fillText("🎵 MyMusic", 80, 1280);
+  ctx.fillText("MyMusic", 80, 1280);
   canvasToShare(cv, "mymusic-wrapped.png", "MyMusic Wrapped");
 }
 
@@ -2051,7 +2089,7 @@ function contextForView(){
 }
 function renderPlaylists(){
   $("plList").innerHTML = playlists.map(p =>
-    `<button class="plbtn" data-pl="${p.id}">🎧 ${esc(p.name)}</button>`).join("");
+    `<button class="plbtn" data-pl="${p.id}">${esc(p.name)}</button>`).join("");
   document.querySelectorAll("[data-pl]").forEach(b => b.onclick = () => {
     const p = playlists.find(x => x.id === +b.dataset.pl);
     detail = { type: "playlist", id: p.id, name: p.name }; render();
@@ -2166,7 +2204,7 @@ function goNext(auto){
         queue = [...queue, ...similar];
         contextLabel = current().title + " のラジオ";
         qIndex = queue.length - similar.length;
-        toast("📻 似た曲を自動再生するよ");
+        toast("似た曲を自動再生するよ");
         playCurrent(); return;
       }
     }
@@ -2207,7 +2245,7 @@ function syncCtl(){
   }
   const t = current();
   const liked = !!(t && t.liked);
-  $("likeBtn").textContent = liked ? "♥" : "♡";
+  $("likeBtn").innerHTML = liked ? '<svg class="" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg>' : '<svg class="" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15.3 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.7-8.5 10.9-8.5 10.9z"/></svg>'; $("likeBtn").classList.toggle("liked", liked);
   $("likeBtn").classList.toggle("on", liked);
   $("fullLike").classList.toggle("liked", liked);
   $("fullLike").innerHTML = liked ? ICON_CHECK : ICON_PLUS;
@@ -2489,7 +2527,7 @@ function tick(){
   }
   const barLyric = $("barLyric");
   if (lyrics[lyricIdx] && currentId && !AudioEngine.paused){
-    barLyric.textContent = "🎤 " + lyrics[lyricIdx].text;
+    barLyric.textContent = "" + lyrics[lyricIdx].text;
     barLyric.classList.add("show");
   } else barLyric.classList.remove("show");
   requestAnimationFrame(tick);
@@ -2574,10 +2612,10 @@ function renderQueue(){
           <span style="flex:1;min-width:0">
             <div class="rTitle">${i === qIndex ? "▶ " : ""}${esc(t.title)}</div>
             <div class="rSub">${esc(t.artist)}</div></span>
-          <button class="qRemove" data-qremove="${i}" title="キューから外す">✕</button></div>`; }).join("")
+          <button class="qRemove" data-qremove="${i}" title="キューから外す">×</button></div>`; }).join("")
     : `<div class="empty">キューは空だよ</div>`) +
     (settings.autoplay && sugg.length
-      ? `<div class="sub" style="margin:12px 4px 4px">📻 次におすすめ（タップでキューに追加）</div>` +
+      ? `<div class="sub" style="margin:12px 4px 4px">次におすすめ（タップでキューに追加）</div>` +
         sugg.map(t => `<div class="qItem" data-sugg="${t.id}">
           <span style="flex:1;min-width:0"><div class="rTitle">${esc(t.title)}</div>
           <div class="rSub">${esc(t.artist)}</div></span><span>＋</span></div>`).join("")
@@ -2628,7 +2666,7 @@ function openMenu(row){
   const head = document.createElement("div");
   head.className = "ctxHead";
   head.innerHTML = (coverURL(t)
-      ? `<img src="${coverURL(t)}" alt="" decoding="async">` : `<div class="noimg">🎵</div>`) +
+      ? `<img src="${coverURL(t)}" alt="" decoding="async">` : `<div class="noimg"><svg class="phSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>`) +
     `<div style="min-width:0"><div class="ctxT">${esc(t.title)}</div>` +
     `<div class="ctxA">${esc(t.artist)}</div></div>`;
   ctxMenu.appendChild(head);
@@ -2647,8 +2685,8 @@ function openMenu(row){
   };
   add("▶ 再生", () => playList([id], 0, contextForView()));
   add("⏭ 次に再生", () => { queueNext(id); toast("次に再生するよ"); });
-  add(t.liked ? "♡ お気に入りから外す" : "♥ お気に入りに追加", () => toggleLike(id));
-  add("➕ プレイリストに追加", () => {
+  add(t.liked ? "お気に入りから外す" : "お気に入りに追加", () => toggleLike(id));
+  add("プレイリストに追加", () => {
     ctxMenu.innerHTML = "";
     const h2 = document.createElement("div");
     h2.className = "ctxSubHead"; h2.textContent = "追加先を選んでね";
@@ -2659,7 +2697,7 @@ function openMenu(row){
     }
     playlists.forEach(pl => {
       const b = document.createElement("button");
-      b.innerHTML = iconLabel("🎧 " + pl.name + ((pl.ids || []).includes(id) ? "（追加済み）" : ""));
+      b.innerHTML = iconLabel("" + pl.name + ((pl.ids || []).includes(id) ? "（追加済み）" : ""));
       b.onclick = async () => {
         if (!(pl.ids || []).includes(id)){
           pl.ids = [...(pl.ids || []), id];
@@ -2682,22 +2720,22 @@ function openMenu(row){
     const cb = document.createElement("button");
     cb.innerHTML = iconLabel("閉じる"); cb.onclick = closeMenu; ctxMenu.appendChild(cb);
   }, true);
-  add("📻 この曲のラジオ", () => {
+  add("この曲のラジオ", () => {
     contextLabel = t.title + " のラジオ";
-    playList(radioIds(t, 25), 0, contextLabel); toast("📻 ラジオ再生するよ"); });
+    playList(radioIds(t, 25), 0, contextLabel); toast("ラジオ再生するよ"); });
   add("↗ シェア", () => shareTrack(t));
-  if (t.album) add("💿 アルバムを見る", () => {
+  if (t.album) add("アルバムを見る", () => {
     detail = { type: "album", name: t.album }; closeFull(); render(); });
-  add("👤 アーティストを見る", () => {
+  add("アーティストを見る", () => {
     detail = { type: "artist", name: t.artist }; closeFull(); render(); });
-  add("ℹ️ クレジット", () => toast(
+  add("ℹクレジット", () => toast(
     t.title + " / " + t.artist + (t.album ? " / " + t.album : "") +
     (t.year ? " / " + String(t.year).slice(0, 4) : "") + (t.genre ? " / " + t.genre : "")));
-  add("😴 30日間おすすめから外す", () => {
+  add("30日間おすすめから外す", () => {
     hideTrack(id, 30); render(); toast("30日間、おすすめに出さないよ"); });
-  add("🚫 この曲を非表示", () => {
+  add("この曲を非表示", () => {
     hideTrack(id, 0); render(); toast("非表示にしたよ"); });
-  add("🗑 ライブラリから削除", async () => {
+  add("ライブラリから削除", async () => {
     if (!confirm("「" + t.title + "」を削除する？")) return;
     await db.tracks.delete(id); await loadAll(); render(); toast("削除したよ");
   });
