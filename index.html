@@ -2790,8 +2790,21 @@ document.addEventListener("keydown", e => {
 
 /* ---------- 起動 ---------- */
 if ("serviceWorker" in navigator &&
-    (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1"))
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+    (location.protocol === "https:" || location.protocol === "http:" && (location.hostname === "localhost" || location.hostname === "127.0.0.1"))){
+  const hadController = !!navigator.serviceWorker.controller;
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || swReloaded) return;
+    swReloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register("sw.js").then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+}
 
 /* ---------- iOSホーム画面追加バナー ---------- */
 (function(){

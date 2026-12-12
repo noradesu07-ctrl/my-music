@@ -1,4 +1,4 @@
-const CACHE = "mymusic-v19";
+const CACHE = "mymusic-v20";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./rescue.html",
   "https://cdnjs.cloudflare.com/ajax/libs/dexie/4.0.8/dexie.min.js",
@@ -22,14 +22,35 @@ self.addEventListener("activate", e => {
 });
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
-  // PCサーバー等の外部取得（曲ファイル）はキャッシュしない（容量の二重消費防止）
   const url = new URL(e.request.url);
+  // PCサーバー等の外部取得（曲ファイル）はキャッシュしない（容量の二重消費防止）
   if (url.origin !== self.location.origin && !ASSETS.includes(e.request.url)) return;
+
+  const isNavigation = e.request.mode === "navigate";
+  const isIndex = url.origin === self.location.origin &&
+    (url.pathname.endsWith("/") || url.pathname.endsWith("/index.html") ||
+     url.pathname.endsWith("/rescue.html") || url.pathname.endsWith("/manifest.webmanifest"));
+
+  if (isNavigation || isIndex) {
+    // network-first: 更新が即座に反映される。オフライン時はキャッシュにフォールバック
+    e.respondWith(
+      fetch(e.request).then(res => {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+        return res;
+      }).catch(() =>
+        caches.match(e.request).then(hit => hit || caches.match("./index.html"))
+      )
+    );
+    return;
+  }
+
+  // CDN・静的アセットは cache-first
   e.respondWith(
     caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
       const copy = res.clone();
       caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
       return res;
-    }).catch(() => caches.match("./index.html")))
+    }))
   );
 });
