@@ -33,7 +33,8 @@ final class ImportPipeline: ObservableObject {
     @Published var selectedCandidateID: Int? = nil
     @Published var queueRemaining: Int = 0
     @Published var autoAddedCount: Int = 0
-    @Published var autoTrimReason: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
+    @Published var autoTrimReason: String = ""
+    @Published var compressionReport: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
     private weak var library: LibraryStore? = nil
     private var originalTitle = ""
@@ -374,6 +375,44 @@ final class ImportPipeline: ObservableObject {
         }
         if rewriteTags {
             try? TagWriter.writeMP3Tags(to: dest, track: track, artworkData: artworkData)
+        }
+        // 軽量化：AAC 256kbpsへ自動変換（設定ON時、タグ・ジャケット・歌詞保持）
+        compressionReport = ""
+        if AudioCompressor.compressOnImport,
+           AudioCompressor.shouldCompress(url: dest, duration: track.duration) {
+            step = .tagging
+            let before = AudioCompressor.fileSize(dest)
+            let temp = documents.appendingPathComponent(
+                dest.deletingPathExtension().lastPathComponent + ".compressing.m4a")
+            do {
+                try await AudioCompressor.convert(source: dest, to: temp,
+                                                  track: track, artworkData: artworkData)
+                let after = AudioCompressor.fileSize(temp)
+                if after > 0, after < before {
+                    let compressed = dest.deletingPathExtension()
+                        .appendingPathExtension("m4a")
+                    if AudioCompressor.keepOriginal {
+                        let originals = documents.appendingPathComponent("Originals", isDirectory: true)
+                        try? FileManager.default.createDirectory(at: originals,
+                                                                 withIntermediateDirectories: true)
+                        let kept = originals.appendingPathComponent(dest.lastPathComponent)
+                        try? FileManager.default.removeItem(at: kept)
+                        try? FileManager.default.moveItem(at: dest, to: kept)
+                    } else if dest.standardizedFileURL != compressed.standardizedFileURL {
+                        try? FileManager.default.removeItem(at: dest)
+                    }
+                    try? FileManager.default.removeItem(at: compressed)
+                    try FileManager.default.moveItem(at: temp, to: compressed)
+                    dest = compressed
+                    track.fileName = dest.lastPathComponent
+                    compressionReport = "軽量化：\(AudioCompressor.formatSize(before)) → \(AudioCompressor.formatSize(after))"
+                } else {
+                    try? FileManager.default.removeItem(at: temp)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                compressionReport = "軽量化に失敗したので元のまま保存しました"
+            }
         }
         TagWriter.writeLRC(for: track, beside: dest)
 

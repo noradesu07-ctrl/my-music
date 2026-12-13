@@ -162,6 +162,10 @@ struct LibraryView: View {
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var editTrack: Track? = nil
+    @AppStorage("compressOnImport") private var compressOnImport = true
+    @AppStorage("keepOriginalFile") private var keepOriginal = false
+    @State private var compressing = false
+    @State private var compressStatus = ""
 
     private var shownTracks: [Track] {
         switch chip {
@@ -188,6 +192,7 @@ struct LibraryView: View {
                         }
                     }
                     chips
+                    compressionCard
                     if chip == "プレイリスト" {
                         playlistList
                     } else {
@@ -237,6 +242,71 @@ struct LibraryView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+
+    private var totalSizeText: String {
+        let total = library.tracks.reduce(Int64(0)) { sum, track in
+            guard let name = track.fileName else { return sum }
+            return sum + AudioCompressor.fileSize(
+                library.documentsURL.appendingPathComponent(name))
+        }
+        return AudioCompressor.formatSize(total)
+    }
+
+    private var compressionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("軽量化（AAC 256kbps）")
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                Spacer()
+                Text("合計 \(totalSizeText)")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+            Toggle("取り込み時に自動で軽くする", isOn: $compressOnImport)
+                .font(.system(size: 14)).foregroundStyle(.white)
+            Toggle("元ファイルを保持する", isOn: $keepOriginal)
+                .font(.system(size: 14)).foregroundStyle(.white)
+            Button {
+                Task { await compressAll() }
+            } label: {
+                HStack {
+                    if compressing { ProgressView().tint(.black) }
+                    Text(compressing ? "軽量化中…" : "既存曲を一括軽量化")
+                        .font(.system(size: 15, weight: .bold))
+                }
+                .frame(maxWidth: .infinity).frame(height: 44)
+                .background(Theme.green).foregroundStyle(.black)
+                .clipShape(Capsule())
+            }
+            .disabled(compressing || library.tracks.isEmpty)
+            if !compressStatus.isEmpty {
+                Text(compressStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func compressAll() async {
+        compressing = true
+        var done = 0, skipped = 0
+        var beforeTotal: Int64 = 0, afterTotal: Int64 = 0
+        for track in library.tracks {
+            compressStatus = "軽量化中… \(track.title)"
+            do {
+                if let result = try await AudioCompressor.compressTrack(track, library: library) {
+                    done += 1
+                    beforeTotal += result.before
+                    afterTotal += result.after
+                } else { skipped += 1 }
+            } catch { skipped += 1 }
+        }
+        compressStatus = done > 0
+            ? "\(done)曲を軽量化：\(AudioCompressor.formatSize(beforeTotal)) → \(AudioCompressor.formatSize(afterTotal))（\(skipped)曲は変換不要）"
+            : "変換が必要な曲はありませんでした"
+        compressing = false
     }
 
     private var playlistList: some View {
@@ -448,6 +518,11 @@ struct ImportView: View {
                             .background(Theme.green)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
+                    }
+                    if !pipeline.compressionReport.isEmpty {
+                        Text(pipeline.compressionReport)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.sub)
                     }
                     if pipeline.autoAddedCount > 0 {
                         Text("\(pipeline.autoAddedCount)曲はタグ・ジャケット・歌詞が揃っていたので、そのままライブラリに追加したよ")

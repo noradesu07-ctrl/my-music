@@ -11,6 +11,8 @@ struct TrackEditView: View {
     @State private var status = ""
     @State private var aligner = CoreMLAligner()
     @State private var modelProgress: Double? = nil
+    @State private var alignProgress: Double? = nil
+    @State private var alignTask: Task<Void, Never>? = nil
 
     var body: some View {
         NavigationStack {
@@ -82,8 +84,15 @@ struct TrackEditView: View {
 
                 Section("AIタイミング修正") {
                     if aligner.isModelReady {
-                        Button("アライメントを実行") { Task { await runAlignment() } }
+                        if let alignProgress {
+                            ProgressView(value: alignProgress)
+                            Button("キャンセル", role: .destructive) { alignTask?.cancel() }
+                        } else {
+                            Button("アライメントを実行") {
+                                alignTask = Task { await runAlignment() }
+                            }
                             .disabled(busy)
+                        }
                     } else {
                         Text("モデル未ダウンロード（Demucs 約34MB + MMS-FA 約582MB、Wi-Fi推奨）")
                             .font(.caption).foregroundStyle(.secondary)
@@ -186,14 +195,22 @@ struct TrackEditView: View {
     private func runAlignment() async {
         guard let name = track.fileName else { return }
         busy = true
+        alignProgress = 0
         do {
             let url = library.documentsURL.appendingPathComponent(name)
-            track.lyrics = try await aligner.align(audioURL: url, lines: track.lyrics)
+            track.lyrics = try await aligner.align(
+                audioURL: url, lines: track.lyrics,
+                progress: { p in Task { @MainActor in alignProgress = p } },
+                status: { message in Task { @MainActor in status = message } })
             track.lyricOffset = 0
-            status = "アライメント完了"
+            save()   // 新しい同期歌詞を保存（タグ・LRC含む）
+            if status.isEmpty || !status.contains("完了") { status = "アライメント完了" }
+        } catch is CancellationError {
+            status = "アライメントをキャンセルしました"
         } catch {
             status = error.localizedDescription
         }
+        alignProgress = nil
         busy = false
     }
 }
