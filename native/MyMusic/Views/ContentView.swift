@@ -8,7 +8,7 @@ struct ContentView: View {
     var body: some View {
         TabView {
             Tab("ホーム", systemImage: "house.fill") { HomeView() }
-            Tab("検索", systemImage: "magnifyingglass") { SearchView() }
+            Tab("検索", systemImage: "magnifyingglass", role: .search) { SearchView() }
             Tab("ライブラリ", systemImage: "music.note.list") { LibraryView() }
             Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
         }

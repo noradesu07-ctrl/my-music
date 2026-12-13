@@ -19,20 +19,27 @@ enum LyricsService {
         return URLSession(configuration: config)
     }
 
+    /// Mp3Taggerと同じ順序：LRCLIB exact+search → LiriQo full=1 → lyrics.ovh
+    /// → タイトル変種（(Live)等除去）でLRCLIB/LiriQo再試行
     static func fetch(title: String, artist: String, album: String = "",
-                      duration: Double = 0) async -> FetchedLyrics {
+                      duration: Double = 0,
+                      onStatus: ((String) -> Void)? = nil) async -> FetchedLyrics {
+        onStatus?("LRCLIBで探してる…")
         if let r = await fetchLRCLIB(title: title, artist: artist, album: album, duration: duration),
            !r.isEmpty { return r }
+        onStatus?("LiriQo（QQ Music / PetitLyrics等）で探してる…少し時間がかかるよ")
         if let r = await fetchLiriQo(title: title, artist: artist, duration: duration),
            !r.isEmpty { return r }
+        onStatus?("lyrics.ovhで探してる…")
         if let r = await fetchLyricsOvh(title: title, artist: artist), !r.isEmpty { return r }
-        // タイトル末尾の (Live) 等を外して再試行
         let stripped = stripTitleVariant(title)
         if stripped != title {
+            onStatus?("タイトルを変えてもう一度探してる…")
             if let r = await fetchLRCLIB(title: stripped, artist: artist, album: album, duration: duration),
                !r.isEmpty { return r }
             if let r = await fetchLiriQo(title: stripped, artist: artist, duration: duration),
                !r.isEmpty { return r }
+            if let r = await fetchLyricsOvh(title: stripped, artist: artist), !r.isEmpty { return r }
         }
         return FetchedLyrics()
     }
@@ -237,16 +244,20 @@ enum LyricsService {
         func isCredit(_ line: String) -> Bool {
             let t = line.trimmingCharacters(in: .whitespaces)
             let prefixes = ["作詞", "作曲", "編曲", "詞：", "詞:", "曲：", "曲:", "歌：", "歌:",
-                            "Lyrics by", "Music by", "Written by", "Composed by",
-                            "词：", "词:", "曲：", "编曲：", "编曲:"]
+                            "Lyrics by", "Music by", "Written by", "Composed by", "Arranged by",
+                            "词：", "词:", "编曲：", "编曲:", "作词", "作曲：", "作詞："]
             return prefixes.contains { t.hasPrefix($0) }
         }
         var lines = synced
-        while let first = lines.first, isCredit(first.text) { lines.removeFirst() }
+        var checked = 0
+        while checked < 3, let first = lines.first, isCredit(first.text) {
+            lines.removeFirst(); checked += 1
+        }
         var plainLines = plain.components(separatedBy: "\n")
-        while let first = plainLines.first,
+        checked = 0
+        while checked < 3, let first = plainLines.first,
               first.trimmingCharacters(in: .whitespaces).isEmpty || isCredit(first) {
-            plainLines.removeFirst()
+            plainLines.removeFirst(); checked += 1
         }
         let cleanedPlain = plainLines.joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -18,10 +18,21 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(greeting)
-                        .font(.system(size: 22, weight: .bold)).tracking(-0.3)
-                        .foregroundStyle(.white)
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(Theme.green).frame(width: 32, height: 32)
+                            Image(systemName: "music.note")
+                                .font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
+                        }
+                        Text(greeting)
+                            .font(.system(size: 22, weight: .bold)).tracking(-0.3)
+                            .foregroundStyle(.white)
+                        Spacer()
+                    }
                     chips
+                    if library.tracks.isEmpty {
+                        EmptyStateView()
+                    } else {
                     shortcuts
                     if !library.recentlyPlayed.isEmpty {
                         shelf(title: "最近聴いた曲", tracks: library.recentlyPlayed)
@@ -31,6 +42,7 @@ struct HomeView: View {
                     }
                     shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
                     shelf(title: "あなたへのおすすめ", tracks: Array(library.tracks.shuffled()))
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -56,7 +68,7 @@ struct HomeView: View {
             ForEach(Array(library.tracks.prefix(6))) { track in
                 Button { player.play(track, in: library.tracks) } label: {
                     HStack(spacing: 0) {
-                        JacketView(track: track, size: 48, radius: 5)
+                        JacketView(track: track, size: 48, radius: 4)
                         Text(track.title)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
@@ -65,10 +77,9 @@ struct HomeView: View {
                             .padding(.horizontal, 8)
                         Spacer(minLength: 0)
                     }
-                    .frame(height: 52)
-                    .background(Theme.elevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.hairline, lineWidth: 0.5))
+                    .frame(height: 48)
+                    .background(Color(red: 0.16, green: 0.16, blue: 0.16))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(PressableStyle())
             }

@@ -4,7 +4,7 @@ Spotifyの密度 × Apple Musicの余白・歌詞 × Liquid Glass のハイブ�
 ネイティブiOSアプリ（SwiftUI / iOS 26）。タグ付けソフトとプレイヤーを統一し、
 取り込みから候補・歌詞・タイミング修正まで端末内で完結する（PC不要）。
 
-## v0.2 全機能
+## v0.3 全機能
 
 ### 再生・UI
 - Liquid Glassタブ（ホーム / 検索 / ライブラリ / 取り込み）
@@ -21,7 +21,9 @@ Spotifyの密度 × Apple Musicの余白・歌詞 × Liquid Glass のハイブ�
 ### 取り込み（統一パイプライン）
 - **YouTubeリンク**：YouTubeKit（SPM）で端末内抽出 → m4aダウンロード（PC不要、リモートフォールバック不使用）
   - oEmbedでタイトル取得、「Artist - Title」推測＋MV表記除去
-- **ファイル**：MP3/M4A/WAV/LRCピッカー → Documentsへコピー、埋め込みメタデータ・ジャケット・同名LRC読み取り
+- **ファイル**：MP3/M4A/WAV/LRCピッカー → 1曲ずつ候補選択画面（ジャケット/タイトル/アーティスト/アルバム/年、スキップ可）
+  → 歌詞ソース表示＋プレビュー → 確認してから登録。埋め込みメタデータ・ジャケット・同名LRC読み取り
+- **初回起動**：デモ曲なしの空ライブラリ（空状態表示）。v0.2以前のデモ曲は移行時に除去
 - **候補検索**：iTunes Search API（JP）、スコアリングで自動選択、確認画面で選び直し可能、ジャケット600px取得
 - **歌詞取得**：LRCLIB（exact→search）→ LiriQo `full=1`（QQ/PetitLyrics等、単語同期は行グループ化）
   → lyrics.ovh。クレジット行（作詞/作曲/詞：等）除去、タイトル変種リトライ
@@ -39,7 +41,9 @@ Spotifyの密度 × Apple Musicの余白・歌詞 × Liquid Glass のハイブ�
   （MMS-FA重みはCC BY-NC＝個人利用前提）
 
 ### その他
-- アプリアイコン（緑レコード、1024px）
+- アプリアイコン（緑レコード、1024px）：バイナリPNGはコネクタでpushできないため、
+  pbxprojのビルドフェーズ `Generate App Icon` が `scripts/generate-icon.py`（標準ライブラリのみ）で
+  ビルド前に `icon-1024.png` を生成する。ワークフロー編集不要
 - ライブラリ/プレイリストJSON永続化、再生回数・最近聴いた曲記録
 - ファイル共有有効（Documentsをファイルアプリから参照可能）
 

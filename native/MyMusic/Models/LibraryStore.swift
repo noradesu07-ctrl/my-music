@@ -22,10 +22,11 @@ final class LibraryStore: ObservableObject {
 
     func load() {
         if let data = try? Data(contentsOf: indexURL),
-           let saved = try? JSONDecoder().decode([Track].self, from: data), !saved.isEmpty {
-            tracks = saved
+           let saved = try? JSONDecoder().decode([Track].self, from: data) {
+            // v0.2以前のデモ曲（fileNameなし）は移行時に除去。初回起動は空ライブラリ
+            tracks = saved.filter { $0.fileName != nil }
         } else {
-            tracks = Track.demo
+            tracks = []
         }
         if let data = try? Data(contentsOf: playlistsURL),
            let saved = try? JSONDecoder().decode([Playlist].self, from: data) {
@@ -136,89 +137,20 @@ final class LibraryStore: ObservableObject {
     }
 
     // MARK: - ファイル取り込み
-    /// ドキュメントピッカーで選んだファイルをDocumentsへコピーして登録。
-    /// 候補検索・歌詞取得まで自動で行う（失敗しても曲自体は登録）。
-    func importFiles(_ urls: [URL]) {
-        // 先に .lrc を配置してから音声を登録
+    /// 選んだファイルをDocumentsへコピーし、音声ファイルURLを返す。
+    /// 登録は候補選択フロー（ImportPipeline）でユーザーが確認してから行う。
+    func copyImportFiles(_ urls: [URL]) -> [URL] {
         let sorted = urls.sorted { $0.pathExtension.lowercased() == "lrc"
             && $1.pathExtension.lowercased() != "lrc" }
+        var audio: [URL] = []
         for url in sorted {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let dest = documentsURL.appendingPathComponent(url.lastPathComponent)
             try? FileManager.default.removeItem(at: dest)
             guard (try? FileManager.default.copyItem(at: url, to: dest)) != nil else { continue }
-            if dest.pathExtension.lowercased() != "lrc" {
-                Task { await register(fileURL: dest) }
-            }
+            if dest.pathExtension.lowercased() != "lrc" { audio.append(dest) }
         }
-    }
-
-    private func register(fileURL: URL) async {
-        let asset = AVURLAsset(url: fileURL)
-        var title = fileURL.deletingPathExtension().lastPathComponent
-        var artist = "不明なアーティスト"
-        var album = ""
-        var artworkData: Data? = nil
-        if let items = try? await asset.load(.commonMetadata) {
-            for item in items {
-                guard let key = item.commonKey else { continue }
-                if key == .commonKeyArtwork {
-                    artworkData = try? await item.load(.dataValue)
-                    continue
-                }
-                guard let value = try? await item.load(.stringValue) else { continue }
-                switch key {
-                case .commonKeyTitle: title = value
-                case .commonKeyArtist: artist = value
-                case .commonKeyAlbumName: album = value
-                default: break
-                }
-            }
-        }
-        if artist == "不明なアーティスト" {
-            let guess = MetadataService.guess(from: title)
-            if !guess.artist.isEmpty { artist = guess.artist; title = guess.title }
-        }
-        let duration = (try? await asset.load(.duration).seconds) ?? 0
-        var track = Track(title: title, artist: artist, album: album,
-                          fileName: fileURL.lastPathComponent,
-                          duration: duration.isFinite ? duration : 0,
-                          hue: Double(abs(title.hashValue) % 100) / 100.0)
-        // 同名 .lrc
-        let lrcURL = fileURL.deletingPathExtension().appendingPathExtension("lrc")
-        if let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
-            track.lyrics = LyricsService.parseLRC(text)
-            track.plainLyrics = track.lyrics.map(\.text).joined(separator: "\n")
-        }
-        if let artworkData {
-            track.artworkFileName = saveArtwork(artworkData, for: track.id)
-        }
-        // 候補・歌詞の自動取得（ジャケット/歌詞が無い場合）
-        if track.artworkFileName == nil || track.lyrics.isEmpty {
-            let candidates = (try? await MetadataService.search(title: title, artist: artist)) ?? []
-            if let best = MetadataService.best(from: candidates, title: title,
-                                               artist: artist, duration: track.duration) {
-                if track.album.isEmpty { track.album = best.album }
-                track.genre = best.genre
-                track.year = best.year
-                track.trackNumber = best.trackNumber
-                if track.artworkFileName == nil, let artURL = best.artworkURL,
-                   let data = await MetadataService.downloadArtwork(artURL) {
-                    track.artworkFileName = saveArtwork(data, for: track.id)
-                    artworkData = data
-                }
-            }
-            if track.lyrics.isEmpty {
-                let fetched = await LyricsService.fetch(title: track.title, artist: track.artist,
-                                                        album: track.album, duration: track.duration)
-                track.lyrics = fetched.synced
-                track.plainLyrics = fetched.plain
-            }
-        }
-        // タグ・LRC書き戻し（MP3のみタグ、LRCは全形式）
-        try? TagWriter.writeMP3Tags(to: fileURL, track: track, artworkData: artworkData)
-        TagWriter.writeLRC(for: track, beside: fileURL)
-        add(track)
+        return audio
     }
 }

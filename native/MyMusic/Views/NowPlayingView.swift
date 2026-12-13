@@ -55,9 +55,10 @@ struct NowPlayingView: View {
         HStack {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
             Spacer()
             VStack(spacing: 1) {
@@ -81,7 +82,8 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
         }
     }

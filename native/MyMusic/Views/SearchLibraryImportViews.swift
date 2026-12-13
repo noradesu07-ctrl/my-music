@@ -62,6 +62,24 @@ struct SearchView: View {
                             .foregroundStyle(Theme.sub)
                             .padding(.top, 24)
                     } else {
+                        if let top = results.first {
+                            Text("トップ結果").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                            Button { saveRecent(); player.play(top, in: results) } label: {
+                                HStack(spacing: 14) {
+                                    JacketView(track: top, size: 92, radius: 6)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(top.title).font(.system(size: 20, weight: .bold))
+                                            .foregroundStyle(.white).lineLimit(2)
+                                        Text("曲 ・ \(top.artist)")
+                                            .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(14).background(Theme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(PressableStyle())
+                        }
                         ForEach(results) { track in
                             Button { saveRecent(); player.play(track, in: results) } label: {
                                 TrackRow(track: track, isCurrent: player.current == track)
@@ -186,9 +204,7 @@ struct LibraryView: View {
                             }
                         }
                         if shownTracks.isEmpty {
-                            Text("曲がありません。取り込みタブから追加してね")
-                                .foregroundStyle(Theme.sub)
-                                .padding(.top, 32)
+                            EmptyStateView(title: library.tracks.isEmpty ? "まだ曲がありません" : "ここには曲がありません")
                         }
                     }
                 }
@@ -283,13 +299,28 @@ struct PlaylistDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let first = tracks.first {
+                    JacketView(track: first, size: 220, radius: 8)
+                        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+                        .frame(maxWidth: .infinity)
+                }
                 Text(title)
-                    .font(.system(size: 24, weight: .bold)).tracking(-0.3)
+                    .font(.system(size: 28, weight: .bold)).tracking(-0.3)
                     .foregroundStyle(.white)
                 Text("\(tracks.count)曲 ・ \(totalText)")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.sub)
-                HStack {
+                HStack(spacing: 20) {
+                    Button {
+                        player.shuffle = true
+                        if let first = tracks.randomElement() { player.play(first, in: tracks) }
+                    } label: {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(player.shuffle ? Theme.green : .white)
+                            .frame(width: 44, height: 44)
+                    }
+                    .disabled(tracks.isEmpty)
                     Spacer()
                     Button {
                         if let first = tracks.first { player.play(first, in: tracks) }
@@ -350,7 +381,7 @@ struct ImportView: View {
                             Image(systemName: "folder")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("ファイルから取り込む").font(.system(size: 16, weight: .semibold))
-                                Text("MP3 / M4A / WAV / LRC（候補・歌詞は自動）")
+                                Text("MP3 / M4A / WAV / LRC（候補を選んでから登録）")
                                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
                             }
                             Spacer()
@@ -413,7 +444,13 @@ struct ImportView: View {
                                                 UTType(filenameExtension: "lrc") ?? .plainText],
                           allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
-                    library.importFiles(urls)
+                    let audio = library.copyImportFiles(urls)
+                    if !audio.isEmpty {
+                        Task {
+                            await pipeline.startFiles(audio)
+                            if pipeline.pendingTrack != nil { showConfirm = true }
+                        }
+                    }
                 }
             }
             .sheet(isPresented: $showConfirm) {
@@ -442,14 +479,31 @@ struct ImportConfirmView: View {
                                 Text(track.title).font(.system(size: 17, weight: .bold))
                                     .foregroundStyle(.white)
                                 Text(track.artist).foregroundStyle(Theme.sub)
-                                Text(track.lyrics.isEmpty ? "歌詞なし" : "歌詞 \(track.lyrics.count)行")
+                                Text(pipeline.lyricsStatus.isEmpty
+                                     ? (track.lyrics.isEmpty ? "歌詞なし" : "歌詞 \(track.lyrics.count)行")
+                                     : pipeline.lyricsStatus)
                                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                                if pipeline.queueRemaining > 0 {
+                                    Text("あと\(pipeline.queueRemaining)曲")
+                                        .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                                }
                             }
                         }
 
-                        if !pipeline.candidates.isEmpty {
-                            Text("候補").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                            ForEach(pipeline.candidates.prefix(5)) { candidate in
+                        HStack {
+                            Text("候補を選ぶ").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                            Spacer()
+                            Button("候補を使わない") {
+                                Task { await pipeline.skipCandidate() }
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(pipeline.selectedCandidateID == nil ? Theme.green : Theme.sub)
+                        }
+                        if pipeline.candidates.isEmpty {
+                            Text("候補が見つかりませんでした。元の情報のまま登録できます")
+                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                        } else {
+                            ForEach(pipeline.candidates) { candidate in
                                 Button {
                                     Task { await pipeline.selectCandidate(candidate) }
                                 } label: {
@@ -465,16 +519,61 @@ struct ImportConfirmView: View {
                                             Text(candidate.title).foregroundStyle(.white)
                                             Text("\(candidate.artist) ・ \(candidate.album)")
                                                 .font(.caption).foregroundStyle(Theme.sub)
+                                                .lineLimit(1)
+                                            Text([candidate.year.map(String.init),
+                                                  candidate.durationText]
+                                                .compactMap { $0 }.joined(separator: " ・ "))
+                                                .font(.caption).foregroundStyle(Theme.sub)
                                         }
                                         Spacer()
-                                        if candidate.title == track.title,
-                                           candidate.artist == track.artist {
+                                        if candidate.trackId == pipeline.selectedCandidateID {
                                             Image(systemName: "checkmark.circle.fill")
                                                 .foregroundStyle(Theme.green)
                                         }
                                     }
                                 }
                             }
+                        }
+
+                        HStack {
+                            Text("歌詞").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                            if !pipeline.lyricsSource.isEmpty {
+                                Text(pipeline.lyricsSource)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .padding(.horizontal, 8).frame(height: 22)
+                                    .background(Color.white.opacity(0.1))
+                                    .foregroundStyle(.white).clipShape(Capsule())
+                            }
+                            Spacer()
+                            Button("歌詞を取り直す") {
+                                Task { await pipeline.refetchLyrics() }
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.green)
+                        }
+                        if pipeline.isBusy {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(.white)
+                                Text(pipeline.lyricsStatus.isEmpty ? pipeline.step.rawValue : pipeline.lyricsStatus)
+                                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                            }
+                        } else if track.lyrics.isEmpty && track.plainLyrics.isEmpty {
+                            Text("歌詞が見つかりませんでした（LRCLIB → LiriQo → lyrics.ovh 全て確認済み）")
+                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(track.lyrics.prefix(6))) { line in
+                                    Text(line.text).font(.system(size: 14)).foregroundStyle(.white)
+                                        .lineLimit(1)
+                                }
+                                if track.lyrics.count > 6 {
+                                    Text("…全\(track.lyrics.count)行")
+                                        .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14).background(Theme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
 
                         Text("トリミング").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
@@ -506,7 +605,11 @@ struct ImportConfirmView: View {
                         Task {
                             _ = await pipeline.finalize(library: library)
                             saving = false
-                            dismiss()
+                            if await pipeline.nextInQueue() {
+                                // 次の曲の候補選択へ
+                            } else {
+                                dismiss()
+                            }
                         }
                     }
                     .disabled(saving || pipeline.pendingTrack == nil)

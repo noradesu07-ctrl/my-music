@@ -38,8 +38,8 @@ struct ChipView: View {
             Text(name)
                 .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 14)
-                .frame(height: 30)
-                .background(selected ? Color.white : Color.white.opacity(0.1))
+                .frame(height: 32)
+                .background(selected ? Theme.green : Color(red: 0.19, green: 0.19, blue: 0.19))
                 .foregroundStyle(selected ? .black : .white)
                 .clipShape(Capsule())
         }
@@ -169,5 +169,27 @@ struct PlaylistCoverView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// 空状態（初回起動・曲なし）
+struct EmptyStateView: View {
+    var title: String = "まだ曲がありません"
+    var message: String = "取り込みタブからファイルやYouTubeリンクで\n最初の1曲を追加してね"
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle().fill(Color.white.opacity(0.06)).frame(width: 88, height: 88)
+                Image(systemName: "music.note")
+                    .font(.system(size: 34, weight: .medium))
+                    .foregroundStyle(Theme.sub)
+            }
+            Text(title).font(.system(size: 19, weight: .bold)).foregroundStyle(.white)
+            Text(message)
+                .font(.system(size: 14)).foregroundStyle(Theme.sub)
+                .multilineTextAlignment(.center).lineSpacing(3)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 56)
     }
 }
