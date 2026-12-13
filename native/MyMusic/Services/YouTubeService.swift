@@ -81,8 +81,23 @@ enum YouTubeService {
         }
     }
 
+    /// YouTubeKit 0.4.12のITagは数値プロパティがinternalで公開APIが無い。
+    /// Mirrorで内部のitag値を読み、取れなければストリームURLのitagパラメータを使う。
+    private static func itagNumber(of stream: YouTubeKit.Stream) -> Int {
+        for child in Mirror(reflecting: stream.itag).children
+        where child.label == "itag" {
+            if let value = child.value as? Int { return value }
+        }
+        if let comps = URLComponents(url: stream.url, resolvingAgainstBaseURL: false),
+           let raw = comps.queryItems?.first(where: { $0.name == "itag" })?.value,
+           let value = Int(raw) {
+            return value
+        }
+        return 0
+    }
+
     private static func choice(from stream: YouTubeKit.Stream) -> StreamChoice {
-        let itag = stream.itag.itag
+        let itag = itagNumber(of: stream)
         let measured = Double(stream.averageBitrate ?? stream.bitrate ?? 0) / 1000.0
         let kbps = measured > 20 ? measured : nominalKbps(itag: itag)
         let isOpus = [249, 250, 251, 774].contains(itag)
