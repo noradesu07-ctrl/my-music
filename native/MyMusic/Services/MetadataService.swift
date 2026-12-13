@@ -49,7 +49,7 @@ URLQueryItem(name: "limit", value: "20"),
 ]
 let (data, _) = try await URLSession.shared.data(from: comps.url!)
 let decoded = try JSONDecoder().decode(Response.self, from: data)
-return decoded.results.compactMap { item in
+return decoded.results.compactMap { item -> MetadataCandidate? in
 guard let id = item.trackId, let name = item.trackName else { return nil}
 let art = item.artworkUrl100.flatMap {
 URL(string: $0.replacingOccurrences(of: "100x100", with: "600x600"))
