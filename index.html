@@ -562,6 +562,131 @@ body.theme-ipod .card:hover,body.theme-ipod .row:hover{background:rgba(0,0,0,.06
   body.theme-ipod #tabs button{color:#555}
   body.theme-ipod #tabs button.on{color:#111}
 }
+
+/* ===== v24 Spotify-exact overall redesign ===== */
+:root{
+  --bg:#121212;--panel:#121212;--panel2:#181818;--card:#181818;--hover:#282828;
+  --text:#fff;--sub:#a7a7a7;--green:#1ed760;--chip:#2a2a2a;
+  --r-sm:4px;--r-md:8px;--r-pill:999px;
+  --grad:linear-gradient(180deg,#282828 0,#121212 300px);
+}
+body{background:#000;color:#fff;font-size:16px;line-height:1.4}
+#main{background:var(--bg)}
+#content{background:var(--grad);padding:4px 16px 150px}
+h1{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:10px 0 14px}
+h2{font-size:22px;font-weight:700;letter-spacing:-.02em;margin:28px 0 14px}
+.sub{color:var(--sub);font-size:13px}
+/* green = actions / selection only */
+.chip.on,.bigPlay,#pcImportStart{background:var(--green);color:#000}
+.switch.on{background:var(--green)}
+.iconbtn.liked,#likeBtn.liked,.ctl.on,.rTitle.playing{color:var(--green)}
+.eq i{background:var(--green)}
+/* topbar + search: Spotify white search bar */
+#topbar{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;
+  padding:calc(12px + var(--safe-top)) 16px 10px;gap:10px}
+#search{height:48px;max-width:none;background:#fff;color:#000;border:none;border-radius:8px;
+  padding:0 16px;font-size:16px;font-weight:500}
+#search::placeholder{color:#5a5a5a}
+#search:focus{border:none;outline:2px solid #fff;outline-offset:1px}
+.pill{height:40px;padding:0 16px;border-radius:999px;font-size:14px}
+.pill.dark{background:#2a2a2a;color:#fff;border:none}
+/* home: chips / shortcuts / shelves */
+.chips{gap:8px;padding:2px 0 14px}
+.chip{height:32px;padding:0 12px;background:#2a2a2a;color:#fff;font-size:13px;font-weight:600}
+.shortcutGrid{grid-template-columns:1fr 1fr;gap:8px;margin:0 0 6px}
+.shortcut{height:56px;min-height:56px;background:rgba(255,255,255,.1);border-radius:4px;gap:8px;padding:0 8px 0 0}
+.shortcut:hover{background:rgba(255,255,255,.18)}
+.shortcut .scImg{width:56px;height:56px;border-radius:4px 0 0 4px}
+.shortcut .scT{font-size:13px;font-weight:700;line-height:1.25}
+.embla__container{gap:16px}
+.card{flex:0 0 148px;background:transparent;padding:0;border-radius:8px;contain-intrinsic-size:auto 200px}
+.card:hover{background:transparent}
+.card img,.card .noimg,.card .collage{width:148px;height:148px;border-radius:8px}
+.card .t{font-size:14px;font-weight:700;margin-top:8px;line-height:1.3;white-space:normal;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card .a{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.35;white-space:normal;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.topResult,.statCard{background:var(--card);border-radius:8px}
+.topResult:hover{background:var(--hover)}
+/* search category tiles */
+.tileGrid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.tile{height:100px;min-height:100px;border-radius:8px;padding:14px;font-size:16px;font-weight:800}
+.tile .tileCover{width:64px;height:64px;right:-14px;bottom:-10px;transform:rotate(25deg);border-radius:4px}
+/* library rows */
+.row{min-height:64px;padding:8px;gap:12px;border-radius:8px}
+.row:hover{background:rgba(255,255,255,.07)}
+.row img,.row .noimg{width:48px;height:48px;border-radius:4px}
+.rTitle{font-size:16px;font-weight:500;line-height:1.3}
+.rSub{font-size:14px;color:var(--sub);line-height:1.3;margin-top:2px}
+.libGrid{gap:16px}
+.libGrid .card{flex:none;width:auto}
+.libGrid .card img,.libGrid .card .noimg,.libGrid .card .collage{width:100%;height:auto;aspect-ratio:1}
+/* playlist / album header */
+.detailHead{gap:20px;margin:0 -16px 8px;padding:28px 16px 20px;align-items:flex-end;
+  background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(18,18,18,0) 100%)}
+.detailHead img,.detailHead .noimg,.detailHead .collage{width:180px;height:180px;border-radius:8px;
+  box-shadow:0 16px 48px rgba(0,0,0,.55)}
+.detailHead h1{font-size:32px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px}
+.toolbar{margin:12px 0 16px;gap:16px}
+.bigPlay{width:56px;height:56px;border-radius:50%;box-shadow:0 8px 20px rgba(0,0,0,.45)}
+.bigPlay:active{transform:scale(.94)}
+/* now playing */
+#fullScroll{padding:calc(8px + var(--safe-top)) 24px calc(24px + var(--safe-bottom))}
+#fullCover{border-radius:8px;box-shadow:0 8px 40px rgba(0,0,0,.5)}
+#fullTitle{font-size:24px;font-weight:800;letter-spacing:-.02em}
+#fullArtist{font-size:16px;color:var(--sub)}
+#fullSeek,#lfSeek,#seek{height:4px}
+#fullSeek::-webkit-slider-thumb,#lfSeek::-webkit-slider-thumb{width:12px;height:12px}
+#fullSeek::-moz-range-thumb,#lfSeek::-moz-range-thumb{width:12px;height:12px}
+#fullPlay,#lfPlay{width:64px;height:64px}
+#fullPlay svg,#lfPlay svg{width:30px;height:30px}
+#fullCtl .ctl svg{width:24px;height:24px}
+#fullCtl .skip svg{width:32px;height:32px}
+#lyricsCard{border-radius:12px}
+/* lyrics: distance falloff both card + fullscreen, anchor handled in JS (38%) */
+.lyric{opacity:var(--lyr-o,.55);filter:blur(var(--lyr-blur,0px));
+  transition:opacity .35s ease,filter .35s ease;transition-delay:var(--lyr-delay,0ms)}
+.lyric.active{opacity:1;filter:none}
+#lyricsFull .lyric{color:#fff;opacity:var(--lyr-o,.55);filter:blur(var(--lyr-blur,0px))}
+#lyricsFull .lyric.active{opacity:1;filter:none}
+/* context sheet */
+#ctxMenu{border-radius:16px 16px 0 0;background:#282828;padding:8px 8px calc(8px + var(--safe-bottom))}
+#ctxMenu button{min-height:56px;font-size:16px;padding:0 16px;border-radius:8px}
+#ctxMenu .ctxIcon{width:24px;font-size:24px}
+.ctxHead img,.ctxHead .noimg{width:48px;height:48px;border-radius:4px}
+/* queue sheet */
+#queueSheet{background:#282828;border:none;border-radius:16px}
+.qItem{min-height:56px;border-radius:8px}
+@media(max-width:760px){
+  #content{padding:4px 16px calc(188px + var(--safe-bottom))}
+  .detailHead{flex-direction:column;align-items:center;text-align:center;padding-top:20px}
+  .detailHead h1{font-size:28px}
+  .detailHead img,.detailHead .noimg,.detailHead .collage{width:min(62vw,240px);height:min(62vw,240px)}
+  .tileGrid{grid-template-columns:1fr 1fr}
+  /* floating mini player */
+  #bar{left:8px;right:8px;bottom:calc(64px + var(--safe-bottom));height:64px;
+    padding:9px 10px;border-radius:18px;background:var(--bar-bg,#282828);
+    box-shadow:0 10px 30px rgba(0,0,0,.55);overflow:hidden}
+  #barCover{width:46px;height:46px;border-radius:6px}
+  #barTitle{font-size:14px;font-weight:700}
+  #barArtist{font-size:13px;color:rgba(255,255,255,.75)}
+  #barProgressWrap{height:2px;bottom:0;top:auto;background:rgba(255,255,255,.22)}
+  #barProgress{background:#fff}
+  /* tab bar */
+  #tabs{height:calc(58px + var(--safe-bottom));padding:30px 4px calc(4px + var(--safe-bottom));
+    background:linear-gradient(to top,#000 0,#000 58%,rgba(0,0,0,.75) 80%,transparent 100%)}
+  #tabs button{font-size:10px;color:#b3b3b3}
+  #tabs button.on{color:#fff;font-weight:700}
+  #tabs .ic,#tabs .ic svg{width:24px;height:24px}
+  #queueSheet{bottom:calc(140px + var(--safe-bottom))}
+  #barLyric{bottom:calc(138px + var(--safe-bottom))}
+}
+body.theme-ipod{--bg:#f2f2f2;--panel:#f2f2f2;--panel2:#fff;--card:#fff;--hover:#e8e8e8;
+  --text:#111;--sub:#666;--grad:linear-gradient(180deg,#fff,#f2f2f2 300px)}
+body.theme-ipod #content{color:#111}
+body.theme-ipod .chip{background:#e2e2e2;color:#111}
+body.theme-ipod .chip.on{background:var(--green);color:#000}
+body.theme-ipod .shortcut{background:rgba(0,0,0,.06)}
 </style>
 </head>
 <body class="paused">
@@ -2551,7 +2676,7 @@ function scrollLyricIntoCenter(idx, smooth = true){
   const el = box.children[idx];
   if (!el || !autoScrollLyrics) return;
   const lineTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-  const target = Math.max(0, lineTop + el.offsetHeight / 2 - box.clientHeight * 0.40);
+  const target = Math.max(0, lineTop + el.offsetHeight / 2 - box.clientHeight * 0.38);
   if (Math.abs(target - box.scrollTop) > 4)
     box.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
