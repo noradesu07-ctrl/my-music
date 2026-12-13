@@ -81,7 +81,7 @@ enum YouTubeService {
         }
     }
 
-    private static func choice(from stream: Stream) -> StreamChoice {
+    private static func choice(from stream: YouTubeKit.Stream) -> StreamChoice {
         let itag = stream.itag.itag
         let measured = Double(stream.averageBitrate ?? stream.bitrate ?? 0) / 1000.0
         let kbps = measured > 20 ? measured : nominalKbps(itag: itag)
