@@ -6,6 +6,8 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showLyricsFull = false
     @State private var showEdit = false
+    @ObservedObject private var pipeline = ImportPipeline.shared
+    @State private var showImportConfirm = false
 
     var body: some View {
         ZStack {
@@ -19,6 +21,12 @@ struct NowPlayingView: View {
                         titleRow(track)
                         seekBar
                         controls
+                        if track.isStreaming {
+                            streamingActions(track)
+                        }
+                        if let error = player.streamError {
+                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                        }
                         lyricsCard(track)
                     }
                     .padding(.horizontal, 24)
@@ -35,6 +43,13 @@ struct NowPlayingView: View {
                     .environmentObject(library)
                     .environmentObject(player)
             }
+        }
+        .sheet(isPresented: $showImportConfirm) {
+            ImportConfirmView(pipeline: pipeline)
+                .environmentObject(library)
+        }
+        .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
+            if newValue != nil && !pipeline.isBusy { showImportConfirm = true }
         }
         .fullScreenCover(isPresented: $showLyricsFull) {
             if let track = player.current {
@@ -93,6 +108,43 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular.interactive(), in: .circle)
+            }
+        }
+    }
+
+    /// ストリーミング曲：ライブラリ追加（オフライン用取り込み）＋状態表示
+    private func streamingActions(_ track: Track) -> some View {
+        VStack(spacing: 10) {
+            if player.isBuffering {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("読み込み中…").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            if let videoID = track.streamVideoID {
+                Button {
+                    Task {
+                        await pipeline.startYouTube(
+                            urlString: "https://www.youtube.com/watch?v=\(videoID)")
+                    }
+                } label: {
+                    HStack {
+                        if pipeline.isBusy { ProgressView().tint(.black) }
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text(pipeline.isBusy ? pipeline.step.rawValue : "ライブラリに追加（オフライン再生）")
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 48)
+                    .background(Theme.green).foregroundStyle(.black)
+                    .clipShape(Capsule())
+                }
+                .disabled(pipeline.isBusy)
+                Text("ストリーミング再生中（YouTube Music）。追加すると候補・歌詞・軽量化をして端末に保存できるよ")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("iTunes試聴（30秒）").font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
             }
         }
     }

@@ -7,6 +7,14 @@ struct SearchView: View {
     @EnvironmentObject var player: PlayerManager
     @State private var query = ""
     @AppStorage("recentSearches") private var recentRaw = ""
+    @ObservedObject private var network = NetworkMonitor.shared
+    @ObservedObject private var pipeline = ImportPipeline.shared
+    @State private var onlineSongs: [YouTubeMusicService.Song] = []
+    @State private var previewCandidates: [MetadataCandidate] = []
+    @State private var searchingOnline = false
+    @State private var onlineError: String? = nil
+    @State private var searchedQuery = ""
+    @State private var showImportConfirm = false
 
     private var recents: [String] {
         recentRaw.split(separator: "\n").map(String.init)
@@ -58,7 +66,7 @@ struct SearchView: View {
                         Text("すべて見る").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         categoryTiles
                     } else if results.isEmpty {
-                        Text("「\(query)」の結果はありません")
+                        Text("ライブラリ内には「\(query)」がありません")
                             .foregroundStyle(Theme.sub)
                             .padding(.top, 24)
                     } else {
@@ -88,12 +96,137 @@ struct SearchView: View {
                             .contextMenu { TrackMenu(track: track) }
                         }
                     }
+                    if !query.isEmpty {
+                        onlineSection
+                    }
                 }
                 .padding(.horizontal, 16)
             }
             .background(ScreenBackground())
             .navigationBarHidden(true)
+            .task(id: query) { await searchOnline() }
+            .sheet(isPresented: $showImportConfirm) {
+                ImportConfirmView(pipeline: pipeline)
+                    .environmentObject(library)
+            }
+            .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
+                if newValue != nil && !pipeline.isBusy { showImportConfirm = true }
+            }
         }
+    }
+
+    /// YouTube Music検索（オンライン）＋iTunes試聴フォールバック
+    @ViewBuilder
+    private var onlineSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("YouTube Music")
+                    .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                if searchingOnline { ProgressView().tint(.white) }
+            }
+            if !network.isOnline {
+                Text("オフラインのためストリーミング検索は使えません。ライブラリの曲は再生できます")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            } else if let onlineError {
+                Text(onlineError).font(.system(size: 13)).foregroundStyle(.red)
+            } else if onlineSongs.isEmpty && !searchingOnline && searchedQuery == query {
+                Text("オンラインでも見つかりませんでした")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+            ForEach(onlineSongs) { song in
+                Button {
+                    saveRecent()
+                    player.play(song.track, in: onlineSongs.map(\.track))
+                } label: {
+                    HStack(spacing: 12) {
+                        if let url = song.artworkURL {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Theme.card }
+                            .frame(width: 48, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song.title).foregroundStyle(.white).lineLimit(1)
+                            Text(song.album.isEmpty ? song.artist : "\(song.artist) ・ \(song.album)")
+                                .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
+                        }
+                        Spacer()
+                        Text(song.track.durationText)
+                            .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    }
+                    .frame(minHeight: 56)
+                    .opacity(network.isOnline ? 1 : 0.4)
+                }
+                .buttonStyle(.plain)
+                .disabled(!network.isOnline)
+                .contextMenu {
+                    Button {
+                        Task {
+                            await pipeline.startYouTube(
+                                urlString: "https://www.youtube.com/watch?v=\(song.videoID)")
+                        }
+                    } label: { Label("ライブラリに追加（取り込み）", systemImage: "arrow.down.circle") }
+                }
+            }
+            if network.isOnline && !previewCandidates.isEmpty {
+                Text("iTunes試聴（30秒）")
+                    .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                    .padding(.top, 8)
+                ForEach(previewCandidates) { candidate in
+                    Button {
+                        guard let preview = candidate.previewURL else { return }
+                        var track = Track(title: candidate.title, artist: candidate.artist,
+                                          album: candidate.album, duration: 30)
+                        track.streamURLString = preview.absoluteString
+                        track.artworkURLString = candidate.artworkURL?.absoluteString
+                        player.play(track, in: [track])
+                    } label: {
+                        HStack(spacing: 12) {
+                            if let url = candidate.artworkURL {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: { Theme.card }
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(candidate.title).foregroundStyle(.white).lineLimit(1)
+                                Text(candidate.artist)
+                                    .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle").foregroundStyle(Theme.sub)
+                        }
+                        .frame(minHeight: 56)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func searchOnline() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2 else {
+            onlineSongs = []; previewCandidates = []; onlineError = nil
+            return
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        guard network.isOnline else { return }
+        searchingOnline = true
+        onlineError = nil
+        do {
+            onlineSongs = try await YouTubeMusicService.searchSongs(query: q)
+        } catch {
+            onlineSongs = []
+            onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
+        }
+        previewCandidates = ((try? await MetadataService.search(title: q, artist: "")) ?? [])
+            .filter { $0.previewURL != nil }
+        searchedQuery = q
+        searchingOnline = false
     }
 
     private func saveRecent() {

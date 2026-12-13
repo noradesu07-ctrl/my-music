@@ -21,6 +21,10 @@ struct Track: Identifiable, Codable, Hashable {
     var addedAt: Date = Date()
     var sourceURL: String? = nil         // YouTube等の取り込み元
     var hue: Double = 0.6                // ジャケット無い時の色相
+    var streamVideoID: String? = nil     // YouTube Musicストリーミング用（ライブラリ未登録）
+    var streamURLString: String? = nil   // iTunes試聴等の直接URL
+    var artworkURLString: String? = nil  // オンラインジャケットURL
+    var isStreaming: Bool { streamVideoID != nil || streamURLString != nil }
 
     var color: Color { Color(hue: hue, saturation: 0.55, brightness: 0.75) }
     var durationText: String {
@@ -35,7 +39,7 @@ struct Track: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, year, trackNumber, fileName, artworkFileName
         case duration, lyrics, plainLyrics, lyricOffset, liked, playCount, lastPlayedAt
-        case addedAt, sourceURL, hue
+        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString
     }
 
     init(id: UUID = UUID(), title: String, artist: String, album: String = "",
@@ -74,6 +78,9 @@ struct Track: Identifiable, Codable, Hashable {
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
         sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
         hue = try c.decodeIfPresent(Double.self, forKey: .hue) ?? 0.6
+        streamVideoID = try c.decodeIfPresent(String.self, forKey: .streamVideoID)
+        streamURLString = try c.decodeIfPresent(String.self, forKey: .streamURLString)
+        artworkURLString = try c.decodeIfPresent(String.self, forKey: .artworkURLString)
     }
 }
 

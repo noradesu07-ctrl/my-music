@@ -12,6 +12,7 @@ let year: Int?
 let trackNumber: Int?
 let duration: Double
 let artworkURL: URL? // 600x600
+let previewURL: URL? = nil // 30秒試聴
 
 var durationText: String {
 let s = Int(duration)
@@ -31,6 +32,7 @@ let releaseDate: String?
 let trackNumber: Int?
 let trackTimeMillis: Int?
 let artworkUrl100: String?
+let previewUrl: String?
 }
 let results: [Item]
 }
@@ -58,7 +60,7 @@ trackId: id, title: name, artist: item.artistName ?? "",
 album: item.collectionName ?? "", genre: item.primaryGenreName ?? "",
 year: year, trackNumber: item.trackNumber,
 duration: Double(item.trackTimeMillis ?? 0) / 1000.0,
-artworkURL: art)
+artworkURL: art, previewURL: item.previewUrl.flatMap(URL.init(string:)))
 }
 }
 

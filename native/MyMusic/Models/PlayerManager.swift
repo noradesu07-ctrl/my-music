@@ -11,10 +11,15 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var duration: Double = 0
     @Published var queue: [Track] = []
     @Published var shuffle = false
+    @Published var isBuffering = false
+    @Published var streamError: String? = nil
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
 
     var onPlay: ((Track) -> Void)? = nil
     private var player: AVAudioPlayer?
+    private var streamPlayer: AVPlayer?
+    private var streamEndObserver: NSObjectProtocol?
+    private var streamTask: Task<Void, Never>?
     private var timer: Timer?
 
     override init() {
@@ -35,7 +40,13 @@ final class PlayerManager: NSObject, ObservableObject {
         duration = track.duration
         player?.stop()
         player = nil
-        if let name = track.fileName {
+        stopStream()
+        streamError = nil
+        if track.isStreaming {
+            isPlaying = true
+            isBuffering = true
+            streamTask = Task { await startStream(track) }
+        } else if let name = track.fileName {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(name)
             player = try? AVAudioPlayer(contentsOf: url)
@@ -44,16 +55,97 @@ final class PlayerManager: NSObject, ObservableObject {
             player?.play()
             isPlaying = player != nil
         } else {
-            // デモ曲：音源なしで時間だけ進める
             isPlaying = true
         }
         startTimer()
-        onPlay?(track)
+        if !track.isStreaming { onPlay?(track) }
         updateNowPlayingInfo()
     }
 
+    /// YouTube Music / 試聴URLのストリーミング再生（AVPlayer、バックグラウンド対応）
+    private func startStream(_ track: Track) async {
+        do {
+            let url: URL
+            if let videoID = track.streamVideoID {
+                url = try await YouTubeService.audioStreamURL(videoID: videoID)
+            } else if let string = track.streamURLString, let direct = URL(string: string) {
+                url = direct
+            } else {
+                throw NSError(domain: "MyMusic", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
+            }
+            guard !Task.isCancelled, current?.id == track.id else { return }
+            let item = AVPlayerItem(url: url)
+            let avPlayer = AVPlayer(playerItem: item)
+            avPlayer.automaticallyWaitsToMinimizeStalling = true
+            streamPlayer = avPlayer
+            streamEndObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.handleEnded() }
+            }
+            avPlayer.play()
+            isPlaying = true
+            if track.streamVideoID != nil { onPlay?(track) }
+            updateNowPlayingInfo()
+            await enrichStreamingTrack(track)
+        } catch {
+            guard current?.id == track.id else { return }
+            isBuffering = false
+            isPlaying = false
+            streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
+        }
+    }
+
+    /// ストリーミング曲のジャケット保存＋歌詞取得（LRCLIB→LiriQo→lyrics.ovh）
+    private func enrichStreamingTrack(_ track: Track) async {
+        var updated = track
+        if let string = track.artworkURLString, let url = URL(string: string),
+           let data = await MetadataService.downloadArtwork(url),
+           let image = UIImage(data: data) {
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Artwork", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let name = track.id.uuidString + ".jpg"
+            if (try? data.write(to: dir.appendingPathComponent(name))) != nil {
+                updated.artworkFileName = name
+                updated.hue = ArtworkColor.extract(image).hue
+            }
+        }
+        if current?.id == track.id { current = updated; updateNowPlayingInfo() }
+        let lyrics = await LyricsService.fetch(title: track.title, artist: track.artist,
+                                               album: track.album, duration: track.duration) { _ in }
+        guard current?.id == track.id else { return }
+        updated.lyrics = lyrics.synced
+        updated.plainLyrics = lyrics.plain
+        // ジャケット取得済みの現在値を保つ
+        if let currentArtwork = current?.artworkFileName {
+            updated.artworkFileName = currentArtwork
+        }
+        current = updated
+        queue = queue.map { $0.id == updated.id ? updated : $0 }
+    }
+
+    private func stopStream() {
+        streamTask?.cancel()
+        streamTask = nil
+        streamPlayer?.pause()
+        streamPlayer = nil
+        if let streamEndObserver {
+            NotificationCenter.default.removeObserver(streamEndObserver)
+            self.streamEndObserver = nil
+        }
+        isBuffering = false
+    }
+
     func toggle() {
-        if let player {
+        if let streamPlayer {
+            if streamPlayer.timeControlStatus == .playing {
+                streamPlayer.pause(); isPlaying = false
+            } else {
+                streamPlayer.play(); isPlaying = true
+            }
+        } else if let player {
             if player.isPlaying { player.pause() } else { player.play() }
             isPlaying = player.isPlaying
         } else {
@@ -64,6 +156,9 @@ final class PlayerManager: NSObject, ObservableObject {
 
     func seek(to time: Double) {
         currentTime = time
+        if let streamPlayer {
+            streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
+        }
         player?.currentTime = time
         updateNowPlayingInfo()
     }
@@ -98,7 +193,15 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func tick() {
         guard isPlaying else { return }
-        if let player {
+        if let streamPlayer {
+            let t = streamPlayer.currentTime().seconds
+            if t.isFinite { currentTime = t }
+            isBuffering = streamPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if let itemDuration = streamPlayer.currentItem?.duration.seconds,
+               itemDuration.isFinite, itemDuration > 0 {
+                duration = itemDuration
+            }
+        } else if let player {
             currentTime = player.currentTime
         } else {
             currentTime += 0.25
