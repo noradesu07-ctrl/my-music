@@ -12,7 +12,7 @@ let year: Int?
 let trackNumber: Int?
 let duration: Double
 let artworkURL: URL? // 600x600
-let previewURL: URL? = nil // 30秒試聴
+var previewURL: URL? = nil // 30秒試聴
 
 var durationText: String {
 let s = Int(duration)
