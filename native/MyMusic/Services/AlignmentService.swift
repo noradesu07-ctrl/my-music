@@ -10,7 +10,100 @@ import System
 /// モデルはIPAに同梱せず、Hugging Faceから初回ダウンロードする。
 /// - Demucs: tlfares/htdemucs-vocals-coreml（33.5MB、Apple Archive内に Vocals.mlmodelc、MIT）
 /// - MMS-FA: matthewmorrone/MMS-ForcedAligner-CoreML（582MB zip内に .mlmodelc、CC BY-NC 4.0）
-protocol LyricsAligner {
+enum AlignmentError: LocalizedError {
+    case modelNotDownloaded
+    case inferenceFailed(String)
+    var errorDescription: String? {
+        switch self {
+        case .modelNotDownloaded: return "アライメントモデルが未ダウンロードです"
+        case .inferenceFailed(let message): return message
+        }
+    }
+}
+
+struct CoreMLAligner {
+
+    // MARK: - モデル管理
+
+    private var modelsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Models", isDirectory: true)
+    }
+    var demucsModelPath: URL { modelsDirectory.appendingPathComponent("Vocals.mlmodelc", isDirectory: true) }
+    var mmsModelPath: URL { modelsDirectory.appendingPathComponent("MMSForcedAligner.mlmodelc", isDirectory: true) }
+    var isModelReady: Bool {
+        FileManager.default.fileExists(atPath: demucsModelPath.path)
+            && FileManager.default.fileExists(atPath: mmsModelPath.path)
+    }
+
+    func downloadModels(progress: @escaping (Double) -> Void,
+                        status: @escaping (String) -> Void) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        let demucsWeight = 33.5, mmsWeight = 582.0
+        let total = demucsWeight + mmsWeight
+        if !fm.fileExists(atPath: demucsModelPath.path) {
+            status("Demucsモデルをダウンロード中…")
+            let url = URL(string: "https://huggingface.co/tlfares/htdemucs-vocals-coreml/resolve/main/SingAlongModel.aar")!
+            let file = try await ModelDownloader.download(url) { p in progress(demucsWeight * p / total) }
+            status("Demucsモデルを展開中…")
+            try Self.extractAppleArchive(file, to: modelsDirectory)
+            try? fm.removeItem(at: file)
+            // 展開先がサブフォルダだった場合は探して移動
+            if !fm.fileExists(atPath: demucsModelPath.path),
+               let found = Self.findModel(named: "Vocals.mlmodelc", in: modelsDirectory) {
+                try fm.moveItem(at: found, to: demucsModelPath)
+            }
+        }
+        progress(demucsWeight / total)
+        if !fm.fileExists(atPath: mmsModelPath.path) {
+            status("MMS-FAモデルをダウンロード中…（約582MB）")
+            let url = URL(string: "https://huggingface.co/matthewmorrone/MMS-ForcedAligner-CoreML/resolve/main/MMSForcedAligner.mlmodelc.zip")!
+            let file = try await ModelDownloader.download(url) { p in
+                progress((demucsWeight + mmsWeight * p) / total)
+            }
+            status("MMS-FAモデルを展開中…")
+            try ZipExtractor.extract(zipURL: file, to: modelsDirectory)
+            try? fm.removeItem(at: file)
+            if !fm.fileExists(atPath: mmsModelPath.path),
+               let found = Self.findModel(named: "MMSForcedAligner.mlmodelc", in: modelsDirectory) {
+                try fm.moveItem(at: found, to: mmsModelPath)
+            }
+        }
+        progress(1.0)
+        status(isModelReady ? "モデルのダウンロードが完了しました" : "モデルの配置に失敗しました")
+        if !isModelReady { throw AlignmentError.inferenceFailed("モデルの配置に失敗しました") }
+    }
+
+    private static func findModel(named name: String, in directory: URL) -> URL? {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: directory, includingPropertiesForKeys: nil) else { return nil }
+        for case let url as URL in enumerator where url.lastPathComponent == name {
+            return url
+        }
+        return nil
+    }
+
+    private static func extractAppleArchive(_ archive: URL, to destination: URL) throws {
+        guard let readStream = ArchiveByteStream.fileStream(
+                path: FilePath(archive.path), mode: .readOnly, options: [],
+                permissions: FilePermissions(rawValue: 0o644)),
+              let decompress = ArchiveByteStream.decompressionStream(readingFrom: readStream),
+              let decode = ArchiveStream.decodeStream(readingFrom: decompress),
+              let extract = ArchiveStream.extractStream(
+                extractingTo: FilePath(destination.path),
+                flags: [.ignoreOperationNotPermitted]) else {
+            throw AlignmentError.inferenceFailed("Demucsモデルの展開に失敗しました")
+        }
+        defer {
+            try? extract.close()
+            try? decode.close()
+            try? decompress.close()
+            try? readStream.close()
+        }
+        _ = try ArchiveStream.process(readingFrom: decode, writingTo: extract)
+    }
+
     // MARK: - 推論
 
     func align(audioURL: URL, lines: [LyricLine]) async throws -> [LyricLine] {
@@ -532,5 +625,55 @@ protocol LyricsAligner {
 enum ManualAlignment {
     static func apply(offset: Double, to lines: [LyricLine]) -> [LyricLine] {
         lines.map { LyricLine(id: $0.id, time: max(0, $0.time + offset), text: $0.text) }
+    }
+}
+
+/// 進捗付きモデルダウンロード
+private final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var onProgress: ((Double) -> Void)?
+    private var session: URLSession?
+
+    static func download(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
+        let downloader = ModelDownloader()
+        return try await downloader.run(url, progress: progress)
+    }
+
+    private func run(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
+        onProgress = progress
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        self.session = session
+        defer { session.finishTasksAndInvalidate() }
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            session.downloadTask(with: url).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        onProgress?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + "-" + (downloadTask.originalRequest?.url?.lastPathComponent ?? "model"))
+        do {
+            try FileManager.default.moveItem(at: location, to: destination)
+            continuation?.resume(returning: destination)
+        } catch {
+            continuation?.resume(throwing: error)
+        }
+        continuation = nil
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
     }
 }
