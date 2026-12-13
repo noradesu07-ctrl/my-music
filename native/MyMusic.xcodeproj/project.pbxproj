@@ -13,10 +13,23 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AA0000000000000000000002 /* MyMusic */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				CC0000000000000000000001 /* Exceptions for "MyMusic" folder in "MyMusic" target */,
+			);
 			path = MyMusic;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		CC0000000000000000000001 /* Exceptions for "MyMusic" folder in "MyMusic" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = AA0000000000000000000006 /* MyMusic */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXBuildFile section */
 		BB0000000000000000000001 /* YouTubeKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000002 /* YouTubeKit */; };
