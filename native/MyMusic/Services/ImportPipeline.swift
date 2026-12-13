@@ -41,6 +41,8 @@ final class ImportPipeline: ObservableObject {
     private var originalTitle = ""
     private var originalArtist = ""
     private var embeddedArtwork: Data? = nil
+    private var presetArtworkURL: URL? = nil
+    private var pendingVideoID: String? = nil
     private var analysisFrames: [AudioFrame] = []
     private var autoTrimStart: Double = 0
     private var autoLyricsShift: Double = 0
@@ -49,7 +51,7 @@ final class ImportPipeline: ObservableObject {
 
     /// YouTubeリンク取り込み（バックグラウンドダウンロード対応。
     /// 画面を離れても続き、候補選択の準備ができたら通知する）
-    func startYouTube(urlString: String) async {
+    func startYouTube(urlString: String, known: Track? = nil) async {
         errorMessage = nil
         guard let videoID = YouTubeService.videoID(from: urlString) else {
             errorMessage = "YouTubeのリンクとして読み取れませんでした"
@@ -70,19 +72,39 @@ final class ImportPipeline: ObservableObject {
             }
         }
         do {
-            step = .fetchingInfo
-            let info = try await YouTubeService.fetchInfo(videoID: videoID)
+            // ダウンロード・公式タグ・公式歌詞を並行取得（直列待ちを無くす）
             step = .downloading
             progress = 0
+            async let detailsTask = YouTubeMusicService.fetchDetails(videoID: videoID)
+            async let lyricsTask = YouTubeMusicService.fetchLyrics(videoID: videoID)
+            async let infoTask: YouTubeService.VideoInfo? =
+                known == nil ? (try? await YouTubeService.fetchInfo(videoID: videoID)) : nil
             let downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
                 Task { @MainActor in self?.progress = p }
             }
+            let details = await detailsTask
+            let ytmLyrics = await lyricsTask
             let fileURL = downloaded.url
             importQualityLabel = downloaded.qualityLabel
-            let guess = MetadataService.guess(from: info.title)
-            let artist = guess.artist.isEmpty ? info.author : guess.artist
-            await prepare(fileURL: fileURL, title: guess.title, artist: artist,
-                          sourceURL: urlString)
+            // タグはYouTube Music公式をそのまま使う（既知曲 > 公式詳細 > 推測）
+            var title = known?.title ?? details?.title ?? ""
+            var artist = known?.artist ?? details?.artist ?? ""
+            var album = known?.album ?? details?.album ?? ""
+            if title.isEmpty, let info = await infoTask {
+                let guess = MetadataService.guess(from: info.title)
+                title = guess.title
+                if artist.isEmpty { artist = guess.artist.isEmpty ? info.author : guess.artist }
+            }
+            if album.isEmpty { album = details?.album ?? "" }
+            let preset: (synced: [LyricLine], plain: String, source: String)? =
+                ytmLyrics.flatMap { $0.isEmpty ? nil : ($0.synced, $0.plain, $0.source) }
+            await prepare(fileURL: fileURL, title: title, artist: artist, album: album,
+                          sourceURL: urlString, presetLyrics: preset,
+                          year: details?.year,
+                          artworkURL: details?.artworkURL
+                              ?? known?.artworkURLString.flatMap(URL.init(string:)),
+                          videoID: videoID,
+                          usePresetTags: known != nil || details != nil)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
@@ -219,7 +241,9 @@ final class ImportPipeline: ObservableObject {
 
     private func prepare(fileURL: URL, title: String, artist: String, album: String = "",
                          sourceURL: String?,
-                         presetLyrics: (synced: [LyricLine], plain: String, source: String)? = nil) async {
+                         presetLyrics: (synced: [LyricLine], plain: String, source: String)? = nil,
+                         year: Int? = nil, artworkURL: URL? = nil,
+                         videoID: String? = nil, usePresetTags: Bool = false) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -233,15 +257,32 @@ final class ImportPipeline: ObservableObject {
                           sourceURL: sourceURL,
                           hue: Double(abs(title.hashValue) % 100) / 100.0)
         pendingFileURL = fileURL
+        pendingVideoID = videoID
+        presetArtworkURL = artworkURL
+        track.year = year
 
+        // 候補検索と歌詞取得を並行（解析はファイル確定後）
         step = .searchingCandidates
-        candidates = (try? await MetadataService.search(title: title, artist: artist)) ?? []
+        async let candidatesTask = MetadataService.search(title: title, artist: artist)
+        async let lyricsTask: FetchedLyrics? = presetLyrics == nil
+            ? LyricsService.fetch(title: title, artist: artist, album: album,
+                                  duration: track.duration) { _ in }
+            : nil
+        candidates = (try? await candidatesTask) ?? []
         var candidateDuration: Double = 0
         if let best = MetadataService.best(from: candidates, title: title,
                                            artist: artist, duration: track.duration) {
-            apply(candidate: best, to: &track)
-            selectedCandidateID = best.trackId
             candidateDuration = best.duration
+            if usePresetTags {
+                // YouTube Music公式タグをそのまま保持。候補は選び直し用に残すだけ。
+                // 年・ジャンル・トラック番号だけ公式に無ければ候補から補う
+                if track.year == nil { track.year = best.year }
+                if track.genre.isEmpty { track.genre = best.genre }
+                if track.trackNumber == nil { track.trackNumber = best.trackNumber }
+            } else {
+                apply(candidate: best, to: &track)
+                selectedCandidateID = best.trackId
+            }
         }
 
         if let presetLyrics {
@@ -251,8 +292,13 @@ final class ImportPipeline: ObservableObject {
             lyricsStatus = presetLyrics.synced.isEmpty
                 ? "\(presetLyrics.source)・プレーン"
                 : "\(presetLyrics.source)・時間付き\(presetLyrics.synced.count)行"
-        } else {
-            await fetchLyrics(into: &track)
+        } else if let fetched = await lyricsTask {
+            track.lyrics = fetched.synced
+            track.plainLyrics = fetched.plain
+            lyricsSource = fetched.source
+            lyricsStatus = fetched.isEmpty
+                ? "全サービスで見つかりませんでした"
+                : "\(fetched.source)・\(fetched.synced.isEmpty ? "プレーン" : "時間付き\(fetched.synced.count)行")"
         }
 
         let analysis = await AudioTools.analyze(url: fileURL)
@@ -324,6 +370,15 @@ final class ImportPipeline: ObservableObject {
 
     private func fetchLyrics(into track: inout Track) async {
         step = .fetchingLyrics
+        if let videoID = pendingVideoID,
+           let ytm = await YouTubeMusicService.fetchLyrics(videoID: videoID),
+           !ytm.isEmpty, !ytm.synced.isEmpty {
+            track.lyrics = ytm.synced
+            track.plainLyrics = ytm.plain
+            lyricsSource = ytm.source
+            lyricsStatus = "\(ytm.source)・時間付き\(ytm.synced.count)行"
+            return
+        }
         let lyrics = await LyricsService.fetch(title: track.title, artist: track.artist,
                                                album: track.album, duration: track.duration) { [weak self] status in
             Task { @MainActor in self?.lyricsStatus = status }
@@ -377,6 +432,9 @@ final class ImportPipeline: ObservableObject {
         if let candidate = candidates.first(where: { $0.trackId == selectedCandidateID }),
            let artURL = candidate.artworkURL {
             artworkData = await MetadataService.downloadArtwork(artURL)
+        }
+        if artworkData == nil, let presetArtworkURL {
+            artworkData = await MetadataService.downloadArtwork(presetArtworkURL)
         }
         if artworkData == nil { artworkData = embeddedArtwork }
         if let artworkData {
@@ -455,5 +513,7 @@ final class ImportPipeline: ObservableObject {
         fileQueue = []
         queueRemaining = 0
         embeddedArtwork = nil
+        presetArtworkURL = nil
+        pendingVideoID = nil
     }
 }

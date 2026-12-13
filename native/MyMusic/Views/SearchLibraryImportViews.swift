@@ -139,7 +139,7 @@ struct SearchView: View {
                     player.play(song.track, in: onlineSongs.map(\.track))
                 } label: {
                     HStack(spacing: 12) {
-                        if let url = song.artworkURL {
+                        if let url = song.thumbnailURL ?? song.artworkURL {
                             AsyncImage(url: url) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Theme.card }
@@ -164,7 +164,8 @@ struct SearchView: View {
                     Button {
                         Task {
                             await pipeline.startYouTube(
-                                urlString: "https://www.youtube.com/watch?v=\(song.videoID)")
+                                urlString: "https://www.youtube.com/watch?v=\(song.videoID)",
+                                known: song.track)
                         }
                     } label: { Label("ライブラリに追加（取り込み）", systemImage: "arrow.down.circle") }
                 }
@@ -212,18 +213,24 @@ struct SearchView: View {
             onlineSongs = []; previewCandidates = []; onlineError = nil
             return
         }
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { return }
         searchingOnline = true
         onlineError = nil
+        // YouTube MusicとiTunes試聴を並行検索
+        async let songsTask = YouTubeMusicService.searchSongs(query: q)
+        async let previewTask = MetadataService.search(title: q, artist: "")
         do {
-            onlineSongs = try await YouTubeMusicService.searchSongs(query: q)
+            onlineSongs = try await songsTask
+            if let first = onlineSongs.first {
+                YouTubeService.prefetch(videoID: first.videoID)
+            }
         } catch {
             onlineSongs = []
             onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
         }
-        previewCandidates = ((try? await MetadataService.search(title: q, artist: "")) ?? [])
+        previewCandidates = ((try? await previewTask) ?? [])
             .filter { $0.previewURL != nil }
         searchedQuery = q
         searchingOnline = false

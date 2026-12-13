@@ -120,7 +120,50 @@ enum YouTubeService {
         choice.kbps * (choice.isOpus ? 1.15 : 1.0)
     }
 
+    /// ストリームURLキャッシュ（抽出が一番遅い。URLは数時間有効なので3時間保持）
+    private actor ChoiceCache {
+        var entries: [String: (choices: [StreamChoice], at: Date)] = [:]
+        var inflight: [String: Task<[StreamChoice], Error>] = [:]
+        func get(_ id: String) -> [StreamChoice]? {
+            guard let e = entries[id], Date().timeIntervalSince(e.at) < 3 * 3600 else { return nil }
+            return e.choices
+        }
+        func set(_ id: String, _ choices: [StreamChoice]) {
+            entries[id] = (choices, Date()); inflight[id] = nil
+        }
+        func task(_ id: String) -> Task<[StreamChoice], Error>? { inflight[id] }
+        func setTask(_ id: String, _ task: Task<[StreamChoice], Error>) { inflight[id] = task }
+        func clearTask(_ id: String) { inflight[id] = nil }
+    }
+    private static let choiceCache = ChoiceCache()
+
+    /// この端末でOpus/WebM再生に失敗したら覚えて、次回からAAC直行（待ち時間ゼロ）
+    static var opusPlaybackUnsupported: Bool {
+        get { UserDefaults.standard.bool(forKey: "opusPlaybackUnsupported") }
+        set { UserDefaults.standard.set(newValue, forKey: "opusPlaybackUnsupported") }
+    }
+
+    /// 次曲などのストリームを先読み（再生開始を即時にする）
+    static func prefetch(videoID: String) {
+        Task(priority: .utility) { _ = try? await audioChoices(videoID: videoID) }
+    }
+
     private static func audioChoices(videoID: String) async throws -> [StreamChoice] {
+        if let hit = await choiceCache.get(videoID) { return hit }
+        if let task = await choiceCache.task(videoID) { return try await task.value }
+        let task = Task { try await fetchChoices(videoID: videoID) }
+        await choiceCache.setTask(videoID, task)
+        do {
+            let choices = try await task.value
+            await choiceCache.set(videoID, choices)
+            return choices
+        } catch {
+            await choiceCache.clearTask(videoID)
+            throw error
+        }
+    }
+
+    private static func fetchChoices(videoID: String) async throws -> [StreamChoice] {
         let streams = try await YouTube(videoID: videoID).streams
         let choices = streams.filterAudioOnly().map { choice(from: $0) }
         guard !choices.isEmpty else {
@@ -135,6 +178,11 @@ enum YouTubeService {
     static func playbackChoices(videoID: String) async throws
         -> (primary: StreamChoice, fallback: StreamChoice?) {
         let choices = try await audioChoices(videoID: videoID)
+        // Opus再生不可を覚えている端末ではAAC直行（フォールバック待ちを無くす）
+        if opusPlaybackUnsupported,
+           let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps }) {
+            return (aac, nil)
+        }
         let primary = choices.max(by: { qualityScore($0) < qualityScore($1) })!
         if primary.isOpus {
             let fallback = choices.filter { !$0.isOpus }

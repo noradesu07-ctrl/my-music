@@ -17,6 +17,7 @@ enum YouTubeMusicService {
         let album: String
         let duration: Double
         let artworkURL: URL?
+        var thumbnailURL: URL? = nil
 
         var track: Track {
             var t = Track(title: title, artist: artist, album: album,
@@ -29,39 +30,213 @@ enum YouTubeMusicService {
         }
     }
 
-    static func searchSongs(query: String) async throws -> [Song] {
-        var comps = URLComponents(string: "https://music.youtube.com/youtubei/v1/search")!
-        comps.queryItems = [
-            URLQueryItem(name: "key", value: apiKey),
-            URLQueryItem(name: "prettyPrint", value: "false"),
-        ]
+    // MARK: - キャッシュ（検索・詳細・歌詞。再検索/再登録を即時にする）
+    private actor Cache {
+        var searches: [String: [Song]] = [:]
+        var details: [String: Details] = [:]
+        var lyrics: [String: FetchedLyrics] = [:]
+        func search(_ q: String) -> [Song]? { searches[q] }
+        func setSearch(_ q: String, _ v: [Song]) { searches[q] = v }
+        func detail(_ id: String) -> Details? { details[id] }
+        func setDetail(_ id: String, _ v: Details) { details[id] = v }
+        func lyric(_ id: String) -> FetchedLyrics? { lyrics[id] }
+        func setLyric(_ id: String, _ v: FetchedLyrics) { lyrics[id] = v }
+    }
+    private static let cache = Cache()
+
+    private static func post(endpoint: String, body: [String: Any],
+                             clientName: String = "WEB_REMIX",
+                             clientVersion version: String = clientVersion,
+                             clientID: String = "67") async throws -> Any {
+        var comps = URLComponents(string: "https://music.youtube.com/youtubei/v1/\(endpoint)")!
+        comps.queryItems = [URLQueryItem(name: "key", value: apiKey),
+                            URLQueryItem(name: "prettyPrint", value: "false")]
         var request = URLRequest(url: comps.url!)
         request.httpMethod = "POST"
+        request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
-        let body: [String: Any] = [
-            "context": ["client": [
-                "clientName": "WEB_REMIX",
-                "clientVersion": clientVersion,
-                "hl": "ja", "gl": "JP",
-            ]],
-            "query": query,
-            "params": songsParams,
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        var client: [String: Any] = ["clientName": clientName, "clientVersion": version,
+                                     "hl": "ja", "gl": "JP"]
+        if clientName == "ANDROID_MUSIC" { client["androidSdkVersion"] = 34 }
+        var payload = body
+        payload["context"] = ["client": client]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw NSError(domain: "MyMusic", code: 3,
-                          userInfo: [NSLocalizedDescriptionKey: "YouTube Music検索に失敗しました"])
+                          userInfo: [NSLocalizedDescriptionKey: "YouTube Music通信に失敗しました"])
         }
-        let json = try JSONSerialization.jsonObject(with: data)
+        return try JSONSerialization.jsonObject(with: data)
+    }
+
+    static func searchSongs(query: String) async throws -> [Song] {
+        if let hit = await cache.search(query) { return hit }
+        let json = try await post(endpoint: "search",
+                                  body: ["query": query, "params": songsParams])
         var items: [[String: Any]] = []
         collectRenderers(json, into: &items)
         var seen = Set<String>()
-        return items.compactMap { parse($0) }.filter { seen.insert($0.videoID).inserted }
+        let songs = items.compactMap { parse($0) }.filter { seen.insert($0.videoID).inserted }
+        await cache.setSearch(query, songs)
+        return songs
+    }
+
+    // MARK: - 曲詳細＋歌詞（登録時にそのまま持ってくる）
+    struct Details {
+        var title = ""
+        var artist = ""
+        var album = ""
+        var year: Int? = nil
+        var duration: Double = 0
+        var artworkURL: URL? = nil
+        var lyricsBrowseID: String? = nil
+    }
+
+    /// nextエンドポイントから公式タグ（曲名/アーティスト/アルバム/年/ジャケット）と
+    /// 歌詞タブのbrowseIdを取得
+    static func fetchDetails(videoID: String) async -> Details? {
+        if let hit = await cache.detail(videoID) { return hit }
+        guard let json = try? await post(endpoint: "next",
+                                         body: ["videoId": videoID, "isAudioOnly": true])
+        else { return nil }
+        var details = Details()
+        // 歌詞タブ
+        if let tabs = findTabs(json) {
+            for tab in tabs {
+                guard let renderer = tab["tabRenderer"] as? [String: Any],
+                      let endpoint = renderer["endpoint"] as? [String: Any],
+                      let browse = endpoint["browseEndpoint"] as? [String: Any],
+                      let browseID = browse["browseId"] as? String,
+                      browseID.hasPrefix("MPLY") else { continue }
+                details.lyricsBrowseID = browseID
+            }
+        }
+        // 再生中曲の行
+        if let row = findPlaylistRow(json, videoID: videoID) {
+            details.title = runsText(row["title"])
+            let byline = (row["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+            let parts = byline.compactMap { $0["text"] as? String }
+                .filter { $0.trimmingCharacters(in: .whitespaces) != "•" && !$0.isEmpty }
+            if parts.count > 0 { details.artist = parts[0] }
+            if parts.count > 1 { details.album = parts[1] }
+            for part in parts.dropFirst(2) {
+                if let year = Int(part.filter(\.isNumber)), (1900...2100).contains(year) {
+                    details.year = year
+                }
+            }
+            details.duration = parseDuration(runsText(row["lengthText"])) ?? 0
+            if let thumb = row["thumbnail"] as? [String: Any],
+               let thumbs = thumb["thumbnails"] as? [[String: Any]],
+               let urlString = thumbs.last?["url"] as? String {
+                details.artworkURL = URL(string: urlString.replacingOccurrences(
+                    of: #"=w\d+-h\d+"#, with: "=w1080-h1080", options: .regularExpression))
+            }
+        }
+        guard !details.title.isEmpty || details.lyricsBrowseID != nil else { return nil }
+        await cache.setDetail(videoID, details)
+        return details
+    }
+
+    /// YouTube Music公式歌詞。ANDROID_MUSICクライアントだと時間付きで取れる
+    /// （WEB_REMIXはプレーンのみ。2026-12実測）。無ければプレーンへフォールバック。
+    static func fetchLyrics(videoID: String) async -> FetchedLyrics? {
+        if let hit = await cache.lyric(videoID) { return hit }
+        guard let details = await fetchDetails(videoID: videoID),
+              let browseID = details.lyricsBrowseID else { return nil }
+        var result: FetchedLyrics? = nil
+        if let json = try? await post(endpoint: "browse", body: ["browseId": browseID],
+                                      clientName: "ANDROID_MUSIC",
+                                      clientVersion: "7.27.52", clientID: "21") {
+            var lines: [LyricLine] = []
+            collectTimedLyrics(json, into: &lines)
+            lines = lines.filter { $0.text != "♪" && !$0.text.isEmpty }
+                .sorted { $0.time < $1.time }
+            if lines.count >= 3 {
+                result = FetchedLyrics(synced: lines,
+                                       plain: lines.map(\.text).joined(separator: "\n"),
+                                       source: "YouTube Music")
+            }
+        }
+        if result == nil,
+           let json = try? await post(endpoint: "browse", body: ["browseId": browseID]) {
+            var plain = ""
+            collectPlainLyrics(json, into: &plain)
+            if !plain.isEmpty {
+                result = FetchedLyrics(synced: [], plain: plain, source: "YouTube Music")
+            }
+        }
+        if let result { await cache.setLyric(videoID, result) }
+        return result
+    }
+
+    private static func runsText(_ value: Any?) -> String {
+        guard let dict = value as? [String: Any],
+              let runs = dict["runs"] as? [[String: Any]] else { return "" }
+        return runs.compactMap { $0["text"] as? String }.joined()
+    }
+
+    private static func findTabs(_ object: Any) -> [[String: Any]]? {
+        if let dict = object as? [String: Any] {
+            if let tabs = dict["tabs"] as? [[String: Any]],
+               tabs.contains(where: { ($0["tabRenderer"] as? [String: Any])?["endpoint"] != nil }) {
+                return tabs
+            }
+            for value in dict.values { if let hit = findTabs(value) { return hit } }
+        } else if let array = object as? [Any] {
+            for value in array { if let hit = findTabs(value) { return hit } }
+        }
+        return nil
+    }
+
+    private static func findPlaylistRow(_ object: Any, videoID: String) -> [String: Any]? {
+        if let dict = object as? [String: Any] {
+            if let row = dict["playlistPanelVideoRenderer"] as? [String: Any],
+               (row["videoId"] as? String) == videoID { return row }
+            for value in dict.values {
+                if let hit = findPlaylistRow(value, videoID: videoID) { return hit }
+            }
+        } else if let array = object as? [Any] {
+            for value in array {
+                if let hit = findPlaylistRow(value, videoID: videoID) { return hit }
+            }
+        }
+        return nil
+    }
+
+    private static func collectTimedLyrics(_ object: Any, into lines: inout [LyricLine]) {
+        if let dict = object as? [String: Any] {
+            if let timed = dict["timedLyricsData"] as? [[String: Any]] {
+                for entry in timed {
+                    guard let text = entry["lyricLine"] as? String,
+                          let cue = entry["cueRange"] as? [String: Any],
+                          let start = cue["startTimeMilliseconds"] as? String,
+                          let ms = Double(start) else { continue }
+                    lines.append(LyricLine(time: ms / 1000,
+                                           text: text.trimmingCharacters(in: .whitespaces)))
+                }
+                return
+            }
+            for value in dict.values { collectTimedLyrics(value, into: &lines) }
+        } else if let array = object as? [Any] {
+            for value in array { collectTimedLyrics(value, into: &lines) }
+        }
+    }
+
+    private static func collectPlainLyrics(_ object: Any, into plain: inout String) {
+        guard plain.isEmpty else { return }
+        if let dict = object as? [String: Any] {
+            if let shelf = dict["musicDescriptionShelfRenderer"] as? [String: Any] {
+                plain = runsText(shelf["description"])
+                return
+            }
+            for value in dict.values { collectPlainLyrics(value, into: &plain) }
+        } else if let array = object as? [Any] {
+            for value in array { collectPlainLyrics(value, into: &plain) }
+        }
     }
 
     private static func collectRenderers(_ object: Any, into items: inout [[String: Any]]) {
@@ -124,11 +299,16 @@ enum YouTubeMusicService {
            let thumbs = thumb["thumbnails"] as? [[String: Any]],
            let urlString = thumbs.last?["url"] as? String {
             let big = urlString.replacingOccurrences(
-                of: #"=w\d+-h\d+"#, with: "=w544-h544", options: .regularExpression)
+                of: #"=w\d+-h\d+"#, with: "=w1080-h1080", options: .regularExpression)
             artworkURL = URL(string: big)
         }
-        return Song(videoID: videoID, title: title, artist: artist,
-                    album: album, duration: duration, artworkURL: artworkURL)
+        var song = Song(videoID: videoID, title: title, artist: artist,
+                        album: album, duration: duration, artworkURL: artworkURL)
+        song.thumbnailURL = artworkURL.flatMap {
+            URL(string: $0.absoluteString.replacingOccurrences(
+                of: "=w1080-h1080", with: "=w226-h226"))
+        }
+        return song
     }
 
     private static func parseDuration(_ text: String) -> Double? {

@@ -64,6 +64,11 @@ final class PlayerManager: NSObject, ObservableObject {
             isPlaying = true
         }
         startTimer()
+        // 次曲のストリームを先読みして曲送りを即時に
+        if let i = queue.firstIndex(of: track), i + 1 < queue.count,
+           let nextID = queue[i + 1].streamVideoID {
+            YouTubeService.prefetch(videoID: nextID)
+        }
         if !track.isStreaming { onPlay?(track) }
         updateNowPlayingInfo()
     }
@@ -98,18 +103,19 @@ final class PlayerManager: NSObject, ObservableObject {
             // Opus/WebMがAVPlayerで開けない場合はAACへ切り替える（最大約8秒待つ）
             if let fallback {
                 var waited = 0.0
-                while waited < 10, !Task.isCancelled, current?.id == track.id {
+                while waited < 4, !Task.isCancelled, current?.id == track.id {
                     if item.status == .failed { break }
                     if item.status == .readyToPlay,
                        (streamPlayer?.currentTime().seconds ?? 0) > 0.3 {
                         break   // 再生できている
                     }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    waited += 0.5
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    waited += 0.25
                 }
                 let playing = item.status == .readyToPlay
                     && (streamPlayer?.currentTime().seconds ?? 0) > 0.3
                 if !playing, !Task.isCancelled, current?.id == track.id {
+                    YouTubeService.opusPlaybackUnsupported = true
                     item = playStreamItem(url: fallback.url)
                     streamQualityLabel = fallback.label
                     isPlaying = true
@@ -144,12 +150,20 @@ final class PlayerManager: NSObject, ObservableObject {
         return item
     }
 
-    /// ストリーミング曲のジャケット保存＋歌詞取得（LRCLIB→LiriQo→lyrics.ovh）
+    /// ストリーミング曲のジャケット保存＋歌詞取得（並行。
+    /// 歌詞はYouTube Music公式（時間付き）優先、無ければ既存チェーン）
     private func enrichStreamingTrack(_ track: Track) async {
+        async let artworkData: Data? = {
+            guard let string = track.artworkURLString, let url = URL(string: string)
+            else { return nil }
+            return await MetadataService.downloadArtwork(url)
+        }()
+        async let ytmLyrics: FetchedLyrics? = {
+            guard let videoID = track.streamVideoID else { return nil }
+            return await YouTubeMusicService.fetchLyrics(videoID: videoID)
+        }()
         var updated = track
-        if let string = track.artworkURLString, let url = URL(string: string),
-           let data = await MetadataService.downloadArtwork(url),
-           let image = UIImage(data: data) {
+        if let data = await artworkData, let image = UIImage(data: data) {
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Artwork", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -160,12 +174,23 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         if current?.id == track.id { current = updated; updateNowPlayingInfo() }
+        if let ytm = await ytmLyrics, !ytm.isEmpty {
+            guard current?.id == track.id else { return }
+            updated.lyrics = ytm.synced
+            updated.plainLyrics = ytm.plain
+            if let currentArtwork = current?.artworkFileName {
+                updated.artworkFileName = currentArtwork
+            }
+            current = updated
+            queue = queue.map { $0.id == updated.id ? updated : $0 }
+            if !ytm.synced.isEmpty { return }
+            // プレーンのみなら裏で時間付きを探し、見つかれば差し替える
+        }
         let lyrics = await LyricsService.fetch(title: track.title, artist: track.artist,
                                                album: track.album, duration: track.duration) { _ in }
-        guard current?.id == track.id else { return }
+        guard current?.id == track.id, !lyrics.isEmpty else { return }
         updated.lyrics = lyrics.synced
         updated.plainLyrics = lyrics.plain
-        // ジャケット取得済みの現在値を保つ
         if let currentArtwork = current?.artworkFileName {
             updated.artworkFileName = currentArtwork
         }

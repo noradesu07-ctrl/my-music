@@ -129,7 +129,7 @@ struct NowPlayingView: View {
                 Button {
                     Task {
                         await pipeline.startYouTube(
-                            urlString: "https://www.youtube.com/watch?v=\(videoID)")
+                            urlString: "https://www.youtube.com/watch?v=\(videoID)", known: track)
                     }
                 } label: {
                     HStack {

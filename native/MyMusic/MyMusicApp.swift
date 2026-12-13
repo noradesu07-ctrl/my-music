@@ -6,6 +6,12 @@ struct MyMusicApp: App {
     @StateObject private var player = PlayerManager()
     @StateObject private var library = LibraryStore()
 
+    init() {
+        // ジャケット画像キャッシュを大きく（再表示を即時に）
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024,
+                                   diskCapacity: 256 * 1024 * 1024)
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
