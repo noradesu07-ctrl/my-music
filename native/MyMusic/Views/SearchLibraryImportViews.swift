@@ -571,7 +571,9 @@ struct ImportView: View {
     @State private var youtubeURL = ""
     // Boolだと「別タブで自動表示を試みて失敗し、trueのまま残る」と
     // ボタンを押しても true→true で何も起きなくなるため、毎回新しいIDで出す
-    @State private var confirmPresentationID: UUID? = nil
+    @State private var confirmPresentation: ConfirmPresentation? = nil
+
+    struct ConfirmPresentation: Identifiable { let id = UUID() }
 
     var body: some View {
         NavigationStack {
@@ -640,7 +642,7 @@ struct ImportView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
                     if pipeline.pendingTrack != nil && !pipeline.isBusy {
-                        Button { confirmPresentationID = UUID() } label: {
+                        Button { confirmPresentation = ConfirmPresentation() } label: {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
                                 Text("候補を選ぶ（ダウンロード済み）")
@@ -681,17 +683,17 @@ struct ImportView: View {
                     if !audio.isEmpty {
                         Task {
                             await pipeline.startFiles(audio, library: library)
-                            if pipeline.pendingTrack != nil { confirmPresentationID = UUID() }
+                            if pipeline.pendingTrack != nil { confirmPresentation = ConfirmPresentation() }
                         }
                     }
                 }
             }
-            .sheet(item: $confirmPresentationID) { _ in
+            .sheet(item: $confirmPresentation) { _ in
                 ImportConfirmView(pipeline: pipeline)
                     .environmentObject(library)
             }
             .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
-                if newValue != nil && !pipeline.isBusy { confirmPresentationID = UUID() }
+                if newValue != nil && !pipeline.isBusy { confirmPresentation = ConfirmPresentation() }
             }
         }
     }
