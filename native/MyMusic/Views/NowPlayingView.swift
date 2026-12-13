@@ -1,0 +1,296 @@
+import SwiftUI
+
+struct NowPlayingView: View {
+    @EnvironmentObject var player: PlayerManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var showLyricsFull = false
+    @State private var liked = false
+
+    var body: some View {
+        ZStack {
+            background
+            if let track = player.current {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        topBar(track)
+                        JacketView(track: track, size: 320, radius: 12)
+                            .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+                        titleRow(track)
+                        seekBar
+                        controls
+                        lyricsCard(track)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+                    .padding(.bottom, 32)
+                }
+            } else {
+                Text("再生中の曲がありません").foregroundStyle(.white)
+            }
+        }
+        .fullScreenCover(isPresented: $showLyricsFull) {
+            if let track = player.current {
+                LyricsFullView(track: track).environmentObject(player)
+            }
+        }
+    }
+
+    private var background: some View {
+        let base = player.current?.color ?? Theme.bg
+        return LinearGradient(colors: [base.opacity(0.85), base.opacity(0.35), .black],
+                              startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.6), value: player.current?.id)
+    }
+
+    private func topBar(_ track: Track) -> some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+            }
+            Spacer()
+            VStack(spacing: 1) {
+                Text("再生中").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                Text(track.album.isEmpty ? track.title : track.album)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "ellipsis")
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+        }
+    }
+
+    private func titleRow(_ track: Track) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button { liked.toggle() } label: {
+                ZStack {
+                    Circle()
+                        .fill(liked ? Theme.green : Color.clear)
+                        .overlay(Circle().stroke(liked ? Theme.green : Color.white.opacity(0.5), lineWidth: 1.5))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: liked ? "checkmark" : "plus")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(liked ? .black : .white.opacity(0.8))
+                }
+            }
+        }
+    }
+
+    private var seekBar: some View {
+        VStack(spacing: 6) {
+            Slider(value: Binding(get: { player.currentTime },
+                                  set: { player.seek(to: $0) }),
+                   in: 0...max(player.duration, 1))
+                .tint(.white)
+            HStack {
+                Text(format(player.currentTime))
+                Spacer()
+                Text("-" + format(max(player.duration - player.currentTime, 0)))
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.white.opacity(0.65))
+        }
+    }
+
+    private func format(_ t: Double) -> String {
+        let s = Int(t)
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private var controls: some View {
+        HStack {
+            Button { player.shuffle.toggle() } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(player.shuffle ? Theme.green : .white)
+                    Circle().fill(player.shuffle ? Theme.green : .clear).frame(width: 4, height: 4)
+                }
+                .frame(width: 44, height: 44)
+            }
+            Spacer()
+            Button { player.previous() } label: {
+                Image(systemName: "backward.fill").font(.system(size: 32)).foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+            }
+            Spacer()
+            Button { player.toggle() } label: {
+                ZStack {
+                    Circle().fill(.white).frame(width: 64, height: 64)
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.black)
+                }
+            }
+            Spacer()
+            Button { player.next() } label: {
+                Image(systemName: "forward.fill").font(.system(size: 32)).foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+            }
+            Spacer()
+            Button { player.repeatMode = (player.repeatMode + 1) % 3 } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: player.repeatMode == 2 ? "repeat.1" : "repeat")
+                        .font(.system(size: 20))
+                        .foregroundStyle(player.repeatMode > 0 ? Theme.green : .white)
+                    Circle().fill(player.repeatMode > 0 ? Theme.green : .clear).frame(width: 4, height: 4)
+                }
+                .frame(width: 44, height: 44)
+            }
+        }
+    }
+
+    private func lyricsCard(_ track: Track) -> some View {
+        Button { showLyricsFull = true } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("歌詞").font(.system(size: 15, weight: .bold)).foregroundStyle(.black)
+                    Spacer()
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.black.opacity(0.6))
+                }
+                if track.lyrics.isEmpty {
+                    Text("歌詞がありません")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.black.opacity(0.55))
+                } else {
+                    ForEach(Array(track.lyrics.prefix(4))) { line in
+                        Text(line.text)
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(isActive(line, in: track) ? .white : .black.opacity(0.55))
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+            .background(track.color.opacity(0.75))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func isActive(_ line: LyricLine, in track: Track) -> Bool {
+        activeIndex(in: track) == track.lyrics.firstIndex(of: line)
+    }
+
+    private func activeIndex(in track: Track) -> Int? {
+        track.lyrics.lastIndex { $0.time <= player.currentTime }
+    }
+}
+
+struct LyricsFullView: View {
+    @EnvironmentObject var player: PlayerManager
+    @Environment(\.dismiss) private var dismiss
+    let track: Track
+    @State private var autoScroll = true
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [track.color.opacity(0.9), .black],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(track.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                        Text(track.artist).font(.system(size: 13)).foregroundStyle(.white.opacity(0.65))
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 22) {
+                            ForEach(Array(track.lyrics.enumerated()), id: \.element.id) { index, line in
+                                Text(line.text)
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundStyle(.white.opacity(opacity(for: index)))
+                                    .blur(radius: blur(for: index))
+                                    .id(index)
+                                    .onTapGesture {
+                                        player.seek(to: line.time)
+                                        autoScroll = true
+                                    }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 120)
+                    }
+                    .gesture(DragGesture().onChanged { _ in autoScroll = false })
+                    .onChange(of: activeIndex) { _, newValue in
+                        guard autoScroll, let newValue else { return }
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) {
+                            proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.38))
+                        }
+                    }
+                }
+
+                HStack(spacing: 16) {
+                    Text(format(player.currentTime))
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
+                    Slider(value: Binding(get: { player.currentTime },
+                                          set: { player.seek(to: $0) }),
+                           in: 0...max(player.duration, 1))
+                        .tint(.white)
+                    Button { player.toggle() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 24)).foregroundStyle(.white)
+                            .frame(width: 48, height: 48)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+            }
+        }
+    }
+
+    private var activeIndex: Int? {
+        track.lyrics.lastIndex { $0.time <= player.currentTime }
+    }
+    private func distance(_ index: Int) -> Int {
+        guard let activeIndex else { return 99 }
+        return abs(index - activeIndex)
+    }
+    private func opacity(for index: Int) -> Double {
+        switch distance(index) {
+        case 0: return 1
+        case 1: return 0.55
+        case 2: return 0.38
+        default: return 0.28
+        }
+    }
+    private func blur(for index: Int) -> CGFloat {
+        min(6, CGFloat(distance(index)) * 2)
+    }
+    private func format(_ t: Double) -> String {
+        let s = Int(t)
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
