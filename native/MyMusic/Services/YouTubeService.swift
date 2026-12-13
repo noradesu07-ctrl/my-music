@@ -12,9 +12,10 @@ import YouTubeKit
 ///  - iOSのAVPlayerはWebM/Opusの再生が保証されていない（Safariは可、
 ///    Filesは.opus可だがWebMコンテナは不安定）。そのためストリーミング再生は
 ///    「最高音質（Opus含む）を試し、失敗したらAACへ自動フォールバック」にする。
-///  - 取り込み（ダウンロード）は波形解析・トリミング・タグ埋め込み・
-///    ローカル再生がAVFoundation前提のため、最高のAAC（141>140>139）を選ぶ。
-///    Opusしか無い場合のみWebMのまま保存する。
+///  - 取り込み（ダウンロード）は最高音質（251 Opus含む）を選び、Opusは
+///    libopusでデコードしてAAC 256kbpsのm4aへ変換してから既存の
+///    解析・トリミング・タグ・ローカル再生パイプラインへ渡す。
+///    変換に失敗した場合は最高AAC（140等）へ自動フォールバックする。
 enum YouTubeService {
     struct VideoInfo {
         let videoID: String
@@ -143,14 +144,18 @@ enum YouTubeService {
         return (primary, nil)
     }
 
-    /// 取り込み用：解析・トリミング・ローカル再生が確実な最高AAC。
-    /// AACが無ければ最高音質（Opus/WebM）をそのまま返す。
-    static func downloadChoice(videoID: String) async throws -> StreamChoice {
+    /// 取り込み用：最高音質を第一候補、最高AACをフォールバックに返す。
+    /// 第一候補がAAC（141等）の場合はフォールバックなし。
+    static func downloadChoices(videoID: String) async throws
+        -> (primary: StreamChoice, fallback: StreamChoice?) {
         let choices = try await audioChoices(videoID: videoID)
-        if let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps }) {
-            return aac
+        let primary = choices.max(by: { qualityScore($0) < qualityScore($1) })!
+        if primary.isOpus {
+            let fallback = choices.filter { !$0.isOpus }
+                .max(by: { $0.kbps < $1.kbps })
+            return (primary, fallback)
         }
-        return choices.max(by: { qualityScore($0) < qualityScore($1) })!
+        return (primary, nil)
     }
 
     /// 互換用：再生の第一候補URL
@@ -160,18 +165,39 @@ enum YouTubeService {
 
     /// バックグラウンドでダウンロードしてDocuments内のファイルURLと音質表示を返す。
     /// アプリを離れてもダウンロードが続く。
+    /// Opusが最高音質の場合はWebMを落としてAAC 256kbpsのm4aへ変換し、
+    /// 変換に失敗したらAACストリームを落とし直す。
     static func downloadAudio(videoID: String,
                               progress: @escaping (Double) -> Void)
         async throws -> (url: URL, qualityLabel: String) {
-        let choice = try await downloadChoice(videoID: videoID)
+        let choices = try await downloadChoices(videoID: videoID)
         let documents = FileManager.default.urls(for: .documentDirectory,
                                                  in: .userDomainMask)[0]
-        let ext = choice.fileExtension.isEmpty ? "m4a" : choice.fileExtension
-        let dest = documents
-            .appendingPathComponent("Downloads", isDirectory: true)
-            .appendingPathComponent("yt-\(videoID).\(ext)")
-        let url = try await BackgroundDownloader.shared.download(
-            from: choice.url, to: dest, progress: progress)
-        return (url, choice.label)
+        let downloads = documents.appendingPathComponent("Downloads", isDirectory: true)
+
+        func download(_ choice: StreamChoice) async throws -> URL {
+            let ext = choice.fileExtension.isEmpty ? "m4a" : choice.fileExtension
+            let dest = downloads.appendingPathComponent("yt-\(videoID).\(ext)")
+            return try await BackgroundDownloader.shared.download(
+                from: choice.url, to: dest, progress: progress)
+        }
+
+        let primary = choices.primary
+        if primary.isOpus {
+            do {
+                let webm = try await download(primary)
+                let m4a = downloads.appendingPathComponent("yt-\(videoID).m4a")
+                try await OpusImporter.convertWebMOpusToM4A(source: webm,
+                                                            destination: m4a)
+                try? FileManager.default.removeItem(at: webm)
+                return (m4a, "\(primary.label) → AAC 256kbps")
+            } catch {
+                guard let fallback = choices.fallback else { throw error }
+                let url = try await download(fallback)
+                return (url, fallback.label)
+            }
+        }
+        let url = try await download(primary)
+        return (url, primary.label)
     }
 }

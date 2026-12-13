@@ -33,6 +33,7 @@
 
 /* Begin PBXBuildFile section */
 		BB0000000000000000000001 /* YouTubeKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000002 /* YouTubeKit */; };
+		BB0000000000000000000004 /* Copus in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000005 /* Copus */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -41,6 +42,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB0000000000000000000001 /* YouTubeKit in Frameworks */,
+				BB0000000000000000000004 /* Copus in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,6 +87,7 @@
 			name = MyMusic;
 			packageProductDependencies = (
 				BB0000000000000000000002 /* YouTubeKit */,
+				BB0000000000000000000005 /* Copus */,
 			);
 			productName = MyMusic;
 			productReference = AA0000000000000000000001 /* MyMusic.app */;
@@ -116,6 +119,7 @@
 			mainGroup = AA0000000000000000000004;
 			packageReferences = (
 				BB0000000000000000000003 /* XCRemoteSwiftPackageReference "YouTubeKit" */,
+				BB0000000000000000000006 /* XCRemoteSwiftPackageReference "swift-opus" */,
 			);
 			productRefGroup = AA0000000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -174,6 +178,14 @@
 				minimumVersion = 0.3.0;
 			};
 		};
+		BB0000000000000000000006 /* XCRemoteSwiftPackageReference "swift-opus" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/alta/swift-opus";
+			requirement = {
+				kind = revision;
+				revision = 6f3cb6bd3ffed1fe5f06d00a962d5c191a50daf8;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -181,6 +193,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = BB0000000000000000000003 /* XCRemoteSwiftPackageReference "YouTubeKit" */;
 			productName = YouTubeKit;
+		};
+		BB0000000000000000000005 /* Copus */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BB0000000000000000000006 /* XCRemoteSwiftPackageReference "swift-opus" */;
+			productName = Copus;
 		};
 /* End XCSwiftPackageProductDependency section */
 
@@ -231,7 +248,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -241,7 +258,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8;
+				MARKETING_VERSION = 0.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.noradesu.mymusic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -259,7 +276,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -269,7 +286,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8;
+				MARKETING_VERSION = 0.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.noradesu.mymusic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
