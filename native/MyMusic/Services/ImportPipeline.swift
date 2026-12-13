@@ -34,12 +34,16 @@ final class ImportPipeline: ObservableObject {
     @Published var queueRemaining: Int = 0
     @Published var autoAddedCount: Int = 0
     @Published var autoTrimReason: String = ""
+    @Published var importQualityLabel: String = ""   // 例: AAC 128kbps
     @Published var compressionReport: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
     private weak var library: LibraryStore? = nil
     private var originalTitle = ""
     private var originalArtist = ""
     private var embeddedArtwork: Data? = nil
+    private var analysisFrames: [AudioFrame] = []
+    private var autoTrimStart: Double = 0
+    private var autoLyricsShift: Double = 0
 
     var isBusy: Bool { step != .idle && step != .done }
 
@@ -70,9 +74,11 @@ final class ImportPipeline: ObservableObject {
             let info = try await YouTubeService.fetchInfo(videoID: videoID)
             step = .downloading
             progress = 0
-            let fileURL = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
+            let downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
                 Task { @MainActor in self?.progress = p }
             }
+            let fileURL = downloaded.url
+            importQualityLabel = downloaded.qualityLabel
             let guess = MetadataService.guess(from: info.title)
             let artist = guess.artist.isEmpty ? info.author : guess.artist
             await prepare(fileURL: fileURL, title: guess.title, artist: artist,
@@ -249,7 +255,9 @@ final class ImportPipeline: ObservableObject {
             await fetchLyrics(into: &track)
         }
 
-        waveform = await AudioTools.waveformPeaks(url: fileURL)
+        let analysis = await AudioTools.analyze(url: fileURL)
+        waveform = analysis.peaks
+        analysisFrames = analysis.frames
         applyAutoTrim(duration: track.duration,
                       candidateDuration: candidateDuration,
                       lyrics: track.lyrics)
@@ -269,12 +277,15 @@ final class ImportPipeline: ObservableObject {
 
     /// MV自動トリミングを適用（手動調整は確認画面で可能）
     func applyAutoTrim(duration: Double, candidateDuration: Double, lyrics: [LyricLine]) {
-        let result = AudioTools.autoTrim(peaks: waveform, duration: duration,
+        let result = AudioTools.autoTrim(frames: analysisFrames, peaks: waveform,
+                                         duration: duration,
                                          candidateDuration: candidateDuration,
                                          lyrics: lyrics)
         trimStart = result.start
         trimEnd = result.end
         autoTrimReason = result.reason
+        autoTrimStart = result.start
+        autoLyricsShift = result.lyricsShift
     }
 
     /// 候補を選び直して歌詞も取り直す
@@ -338,7 +349,8 @@ final class ImportPipeline: ObservableObject {
             if needsTrim {
                 try await AudioTools.exportTrimmed(source: source, start: trimStart,
                                                    end: trimEnd, to: dest)
-                let shift = trimStart
+                // 公式音源タイミングの歌詞はシフト0、手動で開始を動かした分だけ補正
+                let shift = autoLyricsShift + (trimStart - autoTrimStart)
                 track.lyrics = track.lyrics.compactMap { line in
                     let t = line.time - shift
                     return t >= 0 ? LyricLine(id: line.id, time: t, text: line.text) : nil
@@ -435,6 +447,10 @@ final class ImportPipeline: ObservableObject {
         lyricsSource = ""
         lyricsStatus = ""
         autoTrimReason = ""
+        importQualityLabel = ""
+        analysisFrames = []
+        autoTrimStart = 0
+        autoLyricsShift = 0
         selectedCandidateID = nil
         fileQueue = []
         queueRemaining = 0

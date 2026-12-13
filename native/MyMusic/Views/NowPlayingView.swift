@@ -24,6 +24,10 @@ struct NowPlayingView: View {
                         if track.isStreaming {
                             streamingActions(track)
                         }
+                        if track.isStreaming, !player.streamQualityLabel.isEmpty {
+                            Text("音質：\(player.streamQualityLabel)")
+                                .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                        }
                         if let error = player.streamError {
                             Text(error).font(.system(size: 13)).foregroundStyle(.red)
                         }

@@ -812,6 +812,10 @@ struct ImportConfirmView: View {
                                          duration: track.duration,
                                          start: $pipeline.trimStart,
                                          end: $pipeline.trimEnd)
+                        if !pipeline.importQualityLabel.isEmpty {
+                            Text("音質：\(pipeline.importQualityLabel)")
+                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                        }
                         Text(pipeline.autoTrimReason.isEmpty
                              ? "MVの冒頭・末尾の余分な部分を切れるよ"
                              : pipeline.autoTrimReason)

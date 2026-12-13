@@ -13,6 +13,7 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var shuffle = false
     @Published var isBuffering = false
     @Published var streamError: String? = nil
+    @Published var streamQualityLabel: String = ""   // 例: Opus 約150kbps
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
 
     var onPlay: ((Track) -> Void)? = nil
@@ -42,6 +43,7 @@ final class PlayerManager: NSObject, ObservableObject {
         player = nil
         stopStream()
         streamError = nil
+        streamQualityLabel = ""
         if track.isStreaming {
             isPlaying = true
             isBuffering = true
@@ -63,38 +65,79 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     /// YouTube Music / 試聴URLのストリーミング再生（AVPlayer、バックグラウンド対応）
+    /// 最高音質（Opus含む）を試し、AVPlayerが再生できない場合はAACへ自動切替する。
     private func startStream(_ track: Track) async {
         do {
-            let url: URL
+            let primary: YouTubeService.StreamChoice?
+            let fallback: YouTubeService.StreamChoice?
+            let directURL: URL?
             if let videoID = track.streamVideoID {
-                url = try await YouTubeService.audioStreamURL(videoID: videoID)
+                let choices = try await YouTubeService.playbackChoices(videoID: videoID)
+                primary = choices.primary
+                fallback = choices.fallback
+                directURL = nil
             } else if let string = track.streamURLString, let direct = URL(string: string) {
-                url = direct
+                primary = nil
+                fallback = nil
+                directURL = direct
             } else {
                 throw NSError(domain: "MyMusic", code: 4,
                               userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
-            let item = AVPlayerItem(url: url)
-            let avPlayer = AVPlayer(playerItem: item)
-            avPlayer.automaticallyWaitsToMinimizeStalling = true
-            streamPlayer = avPlayer
-            streamEndObserver = NotificationCenter.default.addObserver(
-                forName: AVPlayerItem.didPlayToEndTimeNotification,
-                object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.handleEnded() }
-            }
-            avPlayer.play()
+            streamQualityLabel = primary?.label ?? ""
+            var item = playStreamItem(url: primary?.url ?? directURL!)
             isPlaying = true
             if track.streamVideoID != nil { onPlay?(track) }
             updateNowPlayingInfo()
-            await enrichStreamingTrack(track)
+
+            // Opus/WebMがAVPlayerで開けない場合はAACへ切り替える（最大約8秒待つ）
+            if let fallback {
+                var waited = 0.0
+                while waited < 10, !Task.isCancelled, current?.id == track.id {
+                    if item.status == .failed { break }
+                    if item.status == .readyToPlay,
+                       (streamPlayer?.currentTime().seconds ?? 0) > 0.3 {
+                        break   // 再生できている
+                    }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    waited += 0.5
+                }
+                let playing = item.status == .readyToPlay
+                    && (streamPlayer?.currentTime().seconds ?? 0) > 0.3
+                if !playing, !Task.isCancelled, current?.id == track.id {
+                    item = playStreamItem(url: fallback.url)
+                    streamQualityLabel = fallback.label
+                    isPlaying = true
+                    updateNowPlayingInfo()
+                }
+            }
+            Task { await enrichStreamingTrack(track) }
         } catch {
             guard current?.id == track.id else { return }
             isBuffering = false
             isPlaying = false
             streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
         }
+    }
+
+    @discardableResult
+    private func playStreamItem(url: URL) -> AVPlayerItem {
+        if let streamEndObserver {
+            NotificationCenter.default.removeObserver(streamEndObserver)
+            self.streamEndObserver = nil
+        }
+        let item = AVPlayerItem(url: url)
+        let avPlayer = AVPlayer(playerItem: item)
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        streamPlayer = avPlayer
+        streamEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleEnded() }
+        }
+        avPlayer.play()
+        return item
     }
 
     /// ストリーミング曲のジャケット保存＋歌詞取得（LRCLIB→LiriQo→lyrics.ovh）
