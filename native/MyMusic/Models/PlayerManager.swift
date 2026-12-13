@@ -22,6 +22,8 @@ final class PlayerManager: NSObject, ObservableObject {
     private var streamEndObserver: NSObjectProtocol?
     private var streamTask: Task<Void, Never>?
     private var timer: Timer?
+    private var knownDuration: Double = 0   // YTM等の既知の曲長（ストリームの申告長は信用しない）
+    private var endedHandledFor: UUID? = nil
 
     override init() {
         super.init()
@@ -39,6 +41,8 @@ final class PlayerManager: NSObject, ObservableObject {
         current = track
         currentTime = 0
         duration = track.duration
+        knownDuration = track.isStreaming ? track.duration : 0
+        endedHandledFor = nil
         player?.stop()
         player = nil
         stopStream()
@@ -198,7 +202,9 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func seek(to time: Double) {
-        currentTime = time
+        let clamped = duration > 0 ? min(max(time, 0), duration) : max(time, 0)
+        currentTime = clamped
+        let time = clamped
         if let streamPlayer {
             streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
@@ -240,8 +246,17 @@ final class PlayerManager: NSObject, ObservableObject {
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
             isBuffering = streamPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            if let itemDuration = streamPlayer.currentItem?.duration.seconds,
-               itemDuration.isFinite, itemDuration > 0 {
+            // YouTubeのm4aはAVPlayerが曲長を約2倍に申告することがある
+            // （366日が10:48表示等）。既知の曲長がある場合はそちらを正とし、
+            // 実終了時刻で次曲へ進める（長い無音の間を作らない）。
+            if knownDuration > 0 {
+                duration = knownDuration
+                if t.isFinite, t >= knownDuration - 0.3 {
+                    handleEnded()
+                    return
+                }
+            } else if let itemDuration = streamPlayer.currentItem?.duration.seconds,
+                      itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
             }
         } else if let player {
@@ -253,6 +268,9 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func handleEnded() {
+        // 終了通知とタイマー判定が重なっても二重に次曲へ進めない
+        if let current, endedHandledFor == current.id { return }
+        endedHandledFor = current?.id
         if repeatMode == 2, let current { start(current) } else { next() }
     }
 
