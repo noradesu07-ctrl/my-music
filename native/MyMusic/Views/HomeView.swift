@@ -23,8 +23,14 @@ struct HomeView: View {
                         .foregroundStyle(.white)
                     chips
                     shortcuts
-                    shelf(title: "最近聴いた曲", tracks: library.tracks)
-                    shelf(title: "あなたへのおすすめ", tracks: Array(library.tracks.reversed()))
+                    if !library.recentlyPlayed.isEmpty {
+                        shelf(title: "最近聴いた曲", tracks: library.recentlyPlayed)
+                    }
+                    if !library.favorites.isEmpty {
+                        shelf(title: "お気に入り", tracks: library.favorites)
+                    }
+                    shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
+                    shelf(title: "あなたへのおすすめ", tracks: Array(library.tracks.shuffled()))
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)

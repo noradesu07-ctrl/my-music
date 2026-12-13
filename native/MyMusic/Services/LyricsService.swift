@@ -1,0 +1,268 @@
+import Foundation
+
+struct FetchedLyrics {
+    var synced: [LyricLine] = []
+    var plain: String = ""
+    var source: String = ""
+    var isEmpty: Bool { synced.isEmpty && plain.isEmpty }
+}
+
+/// LRCLIB → LiriQo(full=1, QQ/PetitLyrics等) → lyrics.ovh の順に取得
+enum LyricsService {
+    private static var session: URLSession {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 75
+        config.httpAdditionalHeaders = [
+            "User-Agent": "MyMusic/1.0 (personal iOS app)",
+            "X-Client-ID": "mymusic-ios-personal",
+        ]
+        return URLSession(configuration: config)
+    }
+
+    static func fetch(title: String, artist: String, album: String = "",
+                      duration: Double = 0) async -> FetchedLyrics {
+        if let r = await fetchLRCLIB(title: title, artist: artist, album: album, duration: duration),
+           !r.isEmpty { return r }
+        if let r = await fetchLiriQo(title: title, artist: artist, duration: duration),
+           !r.isEmpty { return r }
+        if let r = await fetchLyricsOvh(title: title, artist: artist), !r.isEmpty { return r }
+        // タイトル末尾の (Live) 等を外して再試行
+        let stripped = stripTitleVariant(title)
+        if stripped != title {
+            if let r = await fetchLRCLIB(title: stripped, artist: artist, album: album, duration: duration),
+               !r.isEmpty { return r }
+            if let r = await fetchLiriQo(title: stripped, artist: artist, duration: duration),
+               !r.isEmpty { return r }
+        }
+        return FetchedLyrics()
+    }
+
+    // MARK: - LRCLIB
+    private struct LRCLIBItem: Decodable {
+        let trackName: String?
+        let artistName: String?
+        let duration: Double?
+        let plainLyrics: String?
+        let syncedLyrics: String?
+    }
+
+    private static func fetchLRCLIB(title: String, artist: String, album: String,
+                                    duration: Double) async -> FetchedLyrics? {
+        // exact get
+        var comps = URLComponents(string: "https://lrclib.net/api/get")!
+        comps.queryItems = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "album_name", value: album),
+            URLQueryItem(name: "duration", value: duration > 0 ? String(Int(duration.rounded())) : ""),
+        ]
+        if let item = await getJSON(comps.url!, as: LRCLIBItem.self),
+           let r = convert(item, source: "LRCLIB"), !r.isEmpty { return r }
+        // search fallback
+        var search = URLComponents(string: "https://lrclib.net/api/search")!
+        search.queryItems = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+        ]
+        guard let items = await getJSON(search.url!, as: [LRCLIBItem].self), !items.isEmpty else { return nil }
+        let sorted = items.sorted { a, b in
+            let aSync = (a.syncedLyrics?.isEmpty == false) ? 0 : 1
+            let bSync = (b.syncedLyrics?.isEmpty == false) ? 0 : 1
+            if aSync != bSync { return aSync < bSync }
+            return abs((a.duration ?? 0) - duration) < abs((b.duration ?? 0) - duration)
+        }
+        for item in sorted {
+            if let r = convert(item, source: "LRCLIB"), !r.isEmpty { return r }
+        }
+        return nil
+    }
+
+    private static func convert(_ item: LRCLIBItem, source: String) -> FetchedLyrics? {
+        let synced = item.syncedLyrics.map { parseLRC($0) } ?? []
+        var plain = item.plainLyrics ?? ""
+        if synced.count >= 5 {
+            plain = synced.map(\.text).joined(separator: "\n")
+        }
+        let cleaned = clean(plain: plain, synced: synced)
+        guard !cleaned.synced.isEmpty || !cleaned.plain.isEmpty else { return nil }
+        return FetchedLyrics(synced: cleaned.synced, plain: cleaned.plain, source: source)
+    }
+
+    // MARK: - LiriQo
+    private struct LiriQoResponse: Decodable {
+        struct Timed: Decodable {
+            let text: String?
+            let start: Double?   // ms
+            let end: Double?
+            let isInstrumental: Bool?
+        }
+        struct TrackItem: Decodable {
+            let provider: String?
+            let syncLevel: String?
+            let plain: String?
+            let timed: [Timed]?
+        }
+        let primary: TrackItem?
+        let tracks: [TrackItem]?
+    }
+
+    private static func fetchLiriQo(title: String, artist: String, duration: Double) async -> FetchedLyrics? {
+        func score(_ t: LiriQoResponse.TrackItem) -> Int {
+            var s = 0
+            if let timed = t.timed, !timed.isEmpty { s += 100 }
+            switch t.syncLevel {
+            case "word", "syllable", "character": s += 30
+            case "line": s += 20
+            default: break
+            }
+            let p = t.provider ?? ""
+            if p.hasPrefix("qq") { s += 2 }
+            if p.hasPrefix("petit") { s += 1 }
+            return s
+        }
+        for useDuration in [true, false] {
+            var comps = URLComponents(string: "https://api.liriqo-alfarrizi.my.id/v1/lyrics")!
+            var items = [
+                URLQueryItem(name: "title", value: title),
+                URLQueryItem(name: "artist", value: artist),
+                URLQueryItem(name: "full", value: "1"),
+            ]
+            if useDuration, duration > 0 {
+                items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
+            }
+            comps.queryItems = items
+            guard let resp = await getJSON(comps.url!, as: LiriQoResponse.self) else { continue }
+            var candidates = resp.tracks ?? []
+            if let p = resp.primary { candidates.append(p) }
+            guard !candidates.isEmpty else { continue }
+            let best = candidates.max { score($0) < score($1) }!
+            if let r = convert(best), !r.isEmpty { return r }
+        }
+        return nil
+    }
+
+    private static func convert(_ item: LiriQoResponse.TrackItem) -> FetchedLyrics? {
+        var synced: [LyricLine] = []
+        if let timed = item.timed {
+            let entries = timed.filter {
+                ($0.isInstrumental != true) && !($0.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            }
+            if entries.count > 120 {
+                // 単語同期 → 行にグループ化（ギャップ1.2秒 or 42文字+250ms）
+                var lineText = ""
+                var lineStart = 0.0
+                var prevEnd = 0.0
+                for e in entries {
+                    let start = (e.start ?? 0) / 1000.0
+                    let end = (e.end ?? e.start ?? 0) / 1000.0
+                    let gap = start - prevEnd
+                    if !lineText.isEmpty, gap >= 1.2 || (lineText.count >= 42 && gap >= 0.25) {
+                        synced.append(LyricLine(time: lineStart, text: lineText))
+                        lineText = ""
+                    }
+                    if lineText.isEmpty { lineStart = start }
+                    let word = e.text ?? ""
+                    if !lineText.isEmpty,
+                       lineText.last?.isASCII == true, word.first?.isASCII == true {
+                        lineText += " "
+                    }
+                    lineText += word
+                    prevEnd = end
+                }
+                if !lineText.isEmpty { synced.append(LyricLine(time: lineStart, text: lineText)) }
+            } else {
+                synced = entries.map {
+                    LyricLine(time: ($0.start ?? 0) / 1000.0,
+                              text: ($0.text ?? "").trimmingCharacters(in: .whitespaces))
+                }
+            }
+        }
+        var plain = item.plain ?? ""
+        if synced.count >= 5 {
+            plain = synced.map(\.text).joined(separator: "\n")
+        }
+        let cleaned = clean(plain: plain, synced: synced)
+        guard !cleaned.synced.isEmpty || !cleaned.plain.isEmpty else { return nil }
+        return FetchedLyrics(synced: cleaned.synced, plain: cleaned.plain,
+                             source: "LiriQo(\(item.provider ?? "?"))")
+    }
+
+    // MARK: - lyrics.ovh
+    private struct OvhResponse: Decodable { let lyrics: String? }
+
+    private static func fetchLyricsOvh(title: String, artist: String) async -> FetchedLyrics? {
+        let a = artist.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? artist
+        let t = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
+        guard let url = URL(string: "https://api.lyrics.ovh/v1/\(a)/\(t)"),
+              let resp = await getJSON(url, as: OvhResponse.self),
+              let text = resp.lyrics, !text.isEmpty else { return nil }
+        let cleaned = clean(plain: text, synced: [])
+        guard !cleaned.plain.isEmpty else { return nil }
+        return FetchedLyrics(synced: [], plain: cleaned.plain, source: "lyrics.ovh")
+    }
+
+    // MARK: - 共通
+    private static func getJSON<T: Decodable>(_ url: URL, as type: T.Type) async -> T? {
+        guard let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func parseLRC(_ text: String) -> [LyricLine] {
+        var result: [LyricLine] = []
+        for raw in text.split(separator: "\n") {
+            let line = String(raw)
+            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
+            let stamp = line[line.index(after: line.startIndex)..<close]
+            let parts = stamp.split(separator: ":")
+            guard parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]) else { continue }
+            let body = String(line[line.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+            if !body.isEmpty {
+                result.append(LyricLine(time: m * 60 + s, text: body))
+            }
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    static func toLRC(_ lines: [LyricLine]) -> String {
+        lines.map { line in
+            let m = Int(line.time) / 60
+            let s = line.time - Double(m * 60)
+            return String(format: "[%02d:%05.2f]%@", m, s, line.text)
+        }.joined(separator: "\n")
+    }
+
+    /// 先頭クレジット行（作詞/作曲/詞：/曲：等）と中国語訳混入行を除去
+    static func clean(plain: String, synced: [LyricLine]) -> (plain: String, synced: [LyricLine]) {
+        func isCredit(_ line: String) -> Bool {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            let prefixes = ["作詞", "作曲", "編曲", "詞：", "詞:", "曲：", "曲:", "歌：", "歌:",
+                            "Lyrics by", "Music by", "Written by", "Composed by",
+                            "词：", "词:", "曲：", "编曲：", "编曲:"]
+            return prefixes.contains { t.hasPrefix($0) }
+        }
+        var lines = synced
+        while let first = lines.first, isCredit(first.text) { lines.removeFirst() }
+        var plainLines = plain.components(separatedBy: "\n")
+        while let first = plainLines.first,
+              first.trimmingCharacters(in: .whitespaces).isEmpty || isCredit(first) {
+            plainLines.removeFirst()
+        }
+        let cleanedPlain = plainLines.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleanedPlain, lines)
+    }
+
+    static func stripTitleVariant(_ title: String) -> String {
+        var s = title
+        if let range = s.range(of: #"\s*[\(\（][^\)\）]*[\)\）]\s*$"#, options: .regularExpression) {
+            s = String(s[..<range.lowerBound])
+        }
+        for marker in [" feat.", " featuring ", " with "] {
+            if let range = s.range(of: marker, options: .caseInsensitive) {
+                s = String(s[..<range.lowerBound])
+            }
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+}

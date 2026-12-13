@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 @MainActor
 final class PlayerManager: NSObject, ObservableObject {
@@ -12,6 +13,7 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
 
+    var onPlay: ((Track) -> Void)? = nil
     private var player: AVAudioPlayer?
     private var timer: Timer?
 
@@ -46,6 +48,7 @@ final class PlayerManager: NSObject, ObservableObject {
             isPlaying = true
         }
         startTimer()
+        onPlay?(track)
         updateNowPlayingInfo()
     }
 
@@ -126,11 +129,16 @@ final class PlayerManager: NSObject, ObservableObject {
             Task { @MainActor in self?.previous() }
             return .success
         }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.seek(to: event.positionTime) }
+            return .success
+        }
     }
 
     private func updateNowPlayingInfo() {
         guard let current else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: current.title,
             MPMediaItemPropertyArtist: current.artist,
             MPMediaItemPropertyAlbumTitle: current.album,
@@ -138,6 +146,14 @@ final class PlayerManager: NSObject, ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
+        if let name = current.artworkFileName {
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Artwork").appendingPathComponent(name)
+            if let image = UIImage(contentsOfFile: url.path) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
     @State private var showNowPlaying = false
 
     var body: some View {
@@ -21,8 +22,10 @@ struct ContentView: View {
         .sheet(isPresented: $showNowPlaying) {
             NowPlayingView()
                 .environmentObject(player)
+                .environmentObject(library)
         }
         .tint(.white)
+        .onAppear { player.onPlay = { library.recordPlay($0) } }
     }
 }
 

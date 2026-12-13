@@ -18,11 +18,16 @@
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
+/* Begin PBXBuildFile section */
+		BB0000000000000000000001 /* YouTubeKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000002 /* YouTubeKit */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFrameworksBuildPhase section */
 		AA0000000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB0000000000000000000001 /* YouTubeKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -64,6 +69,9 @@
 				AA0000000000000000000002 /* MyMusic */,
 			);
 			name = MyMusic;
+			packageProductDependencies = (
+				BB0000000000000000000002 /* YouTubeKit */,
+			);
 			productName = MyMusic;
 			productReference = AA0000000000000000000001 /* MyMusic.app */;
 			productType = "com.apple.product-type.application";
@@ -92,6 +100,9 @@
 				Base,
 			);
 			mainGroup = AA0000000000000000000004;
+			packageReferences = (
+				BB0000000000000000000003 /* XCRemoteSwiftPackageReference "YouTubeKit" */,
+			);
 			productRefGroup = AA0000000000000000000005 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -120,6 +131,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		BB0000000000000000000003 /* XCRemoteSwiftPackageReference "YouTubeKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/alexeichhorn/YouTubeKit";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.3.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		BB0000000000000000000002 /* YouTubeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BB0000000000000000000003 /* XCRemoteSwiftPackageReference "YouTubeKit" */;
+			productName = YouTubeKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		AA000000000000000000000C /* Debug */ = {

@@ -2,9 +2,10 @@ import SwiftUI
 
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var showLyricsFull = false
-    @State private var liked = false
+    @State private var showEdit = false
 
     var body: some View {
         ZStack {
@@ -26,6 +27,13 @@ struct NowPlayingView: View {
                 }
             } else {
                 Text("再生中の曲がありません").foregroundStyle(.white)
+            }
+        }
+        .sheet(isPresented: $showEdit) {
+            if let track = player.current {
+                TrackEditView(track: track)
+                    .environmentObject(library)
+                    .environmentObject(player)
             }
         }
         .fullScreenCover(isPresented: $showLyricsFull) {
@@ -60,9 +68,21 @@ struct NowPlayingView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Image(systemName: "ellipsis")
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
+            Menu {
+                Button { showEdit = true } label: { Label("曲を編集", systemImage: "pencil") }
+                Menu {
+                    ForEach(library.playlists) { playlist in
+                        Button(playlist.name) { library.addToPlaylist(track, playlist: playlist) }
+                    }
+                } label: { Label("プレイリストに追加", systemImage: "text.badge.plus") }
+                Button { library.toggleLike(track) } label: {
+                    Label(track.liked ? "お気に入りから外す" : "お気に入りに追加", systemImage: "heart")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+            }
         }
     }
 
@@ -79,15 +99,15 @@ struct NowPlayingView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button { liked.toggle() } label: {
+            Button { library.toggleLike(track) } label: {
                 ZStack {
                     Circle()
-                        .fill(liked ? Theme.green : Color.clear)
-                        .overlay(Circle().stroke(liked ? Theme.green : Color.white.opacity(0.5), lineWidth: 1.5))
+                        .fill(track.liked ? Theme.green : Color.clear)
+                        .overlay(Circle().stroke(track.liked ? Theme.green : Color.white.opacity(0.5), lineWidth: 1.5))
                         .frame(width: 32, height: 32)
-                    Image(systemName: liked ? "checkmark" : "plus")
+                    Image(systemName: track.liked ? "checkmark" : "plus")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(liked ? .black : .white.opacity(0.8))
+                        .foregroundStyle(track.liked ? .black : .white.opacity(0.8))
                 }
             }
         }
@@ -172,7 +192,7 @@ struct NowPlayingView: View {
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(.black.opacity(0.55))
                 } else {
-                    ForEach(Array(track.lyrics.prefix(4))) { line in
+                    ForEach(Array(track.adjustedLyrics.prefix(4))) { line in
                         Text(line.text)
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(isActive(line, in: track) ? .white : .black.opacity(0.55))
@@ -189,11 +209,11 @@ struct NowPlayingView: View {
     }
 
     private func isActive(_ line: LyricLine, in track: Track) -> Bool {
-        activeIndex(in: track) == track.lyrics.firstIndex(of: line)
+        activeIndex(in: track) == track.adjustedLyrics.firstIndex(of: line)
     }
 
     private func activeIndex(in track: Track) -> Int? {
-        track.lyrics.lastIndex { $0.time <= player.currentTime }
+        track.adjustedLyrics.lastIndex { $0.time <= player.currentTime }
     }
 }
 
@@ -227,7 +247,7 @@ struct LyricsFullView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(track.lyrics.enumerated()), id: \.element.id) { index, line in
+                            ForEach(Array(track.adjustedLyrics.enumerated()), id: \.element.id) { index, line in
                                 Text(line.text)
                                     .font(.system(size: 30, weight: .bold))
                                     .foregroundStyle(.white.opacity(opacity(for: index)))
@@ -272,7 +292,7 @@ struct LyricsFullView: View {
     }
 
     private var activeIndex: Int? {
-        track.lyrics.lastIndex { $0.time <= player.currentTime }
+        track.adjustedLyrics.lastIndex { $0.time <= player.currentTime }
     }
     private func distance(_ index: Int) -> Int {
         guard let activeIndex else { return 99 }
