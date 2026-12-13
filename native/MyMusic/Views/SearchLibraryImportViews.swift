@@ -363,7 +363,7 @@ struct PlaylistDetailView: View {
 // MARK: - 取り込み
 struct ImportView: View {
     @EnvironmentObject var library: LibraryStore
-    @StateObject private var pipeline = ImportPipeline()
+    @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showPicker = false
     @State private var youtubeURL = ""
     @State private var showConfirm = false
@@ -407,10 +407,9 @@ struct ImportView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .foregroundStyle(.white)
                         Button {
-                            Task {
-                                await pipeline.startYouTube(urlString: youtubeURL)
-                                if pipeline.pendingTrack != nil { showConfirm = true }
-                            }
+                            // バックグラウンドで続くので画面を離れてもOK。
+                            // 準備ができたら通知＋候補選択画面が開く
+                            Task { await pipeline.startYouTube(urlString: youtubeURL) }
                         } label: {
                             HStack {
                                 if pipeline.isBusy { ProgressView().tint(.black) }
@@ -424,7 +423,7 @@ struct ImportView: View {
                             .clipShape(Capsule())
                         }
                         .disabled(pipeline.isBusy || youtubeURL.isEmpty)
-                        Text("抽出・候補検索・歌詞取得まで自動。トリミングは次の画面で調整できるよ")
+                        Text("ダウンロードはバックグラウンドで続くよ。終わったら通知するね。MVの余分な部分は自動で切って、次の画面で調整もできる")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.sub)
                         if let error = pipeline.errorMessage {
@@ -435,6 +434,21 @@ struct ImportView: View {
                     .background(Theme.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
+                    if pipeline.pendingTrack != nil && !pipeline.isBusy {
+                        Button { showConfirm = true } label: {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill")
+                                Text("候補を選ぶ（ダウンロード済み）")
+                                    .font(.system(size: 16, weight: .semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }
+                            .foregroundStyle(.black)
+                            .padding(16)
+                            .background(Theme.green)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
                     if pipeline.autoAddedCount > 0 {
                         Text("\(pipeline.autoAddedCount)曲はタグ・ジャケット・歌詞が揃っていたので、そのままライブラリに追加したよ")
                             .font(.system(size: 13))
@@ -462,6 +476,9 @@ struct ImportView: View {
             .sheet(isPresented: $showConfirm) {
                 ImportConfirmView(pipeline: pipeline)
                     .environmentObject(library)
+            }
+            .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
+                if newValue != nil && !pipeline.isBusy { showConfirm = true }
             }
         }
     }
@@ -587,7 +604,9 @@ struct ImportConfirmView: View {
                                          duration: track.duration,
                                          start: $pipeline.trimStart,
                                          end: $pipeline.trimEnd)
-                        Text("MVの冒頭・末尾の余分な部分を切れるよ（自動提案済み）")
+                        Text(pipeline.autoTrimReason.isEmpty
+                             ? "MVの冒頭・末尾の余分な部分を切れるよ"
+                             : pipeline.autoTrimReason)
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     } else {
                         Text("取り込みデータがありません").foregroundStyle(Theme.sub)

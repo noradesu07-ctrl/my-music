@@ -68,6 +68,63 @@ enum AudioTools {
         return (start, end)
     }
 
+    /// MV自動トリミング：無音区間＋歌詞初行/最終行＋候補曲の長さ比較で
+    /// 冒頭ロゴ・会話・拍手や末尾の余分を自動で切る提案を返す。
+    /// 戻り値 reason は確認画面に表示する理由（空なら自動カットなし）
+    static func autoTrim(peaks: [Float], duration: Double,
+                         candidateDuration: Double,
+                         lyrics: [LyricLine]) -> (start: Double, end: Double, reason: String) {
+        guard duration > 0 else { return (0, duration, "") }
+        let silence = suggestTrim(peaks: peaks, duration: duration)
+        var start = silence.start
+        var end = silence.end
+        var reasons: [String] = []
+        if start > 1.0 { reasons.append("冒頭の無音") }
+        if duration - end > 1.0 { reasons.append("末尾の無音") }
+
+        let firstLyric = lyrics.first?.time
+        let lastLyric = lyrics.last?.time
+        // 候補曲（正式な曲の長さ）より明らかに長い＝MVの余分がある
+        let extra = candidateDuration > 0 ? duration - candidateDuration : 0
+        if extra > 8 {
+            // まず冒頭を歌詞初行の少し前まで切る
+            if let first = firstLyric, first > 4 {
+                let lyricStart = max(0, first - 1.5)
+                if lyricStart > start {
+                    start = lyricStart
+                    reasons.append("歌詞が始まる前の余分")
+                }
+            }
+            // 残りの余分は末尾から切る（正式な長さ＋2秒に合わせる）
+            let targetEnd = start + candidateDuration + 2
+            if end > targetEnd {
+                end = targetEnd
+                reasons.append("曲の長さに合わせて末尾をカット")
+            }
+        } else {
+            // 長さが合っていても、歌詞初行が極端に遅ければ冒頭だけ提案
+            if let first = firstLyric, first > 12, first - 1.5 > start + 3 {
+                start = first - 1.5
+                reasons.append("歌詞が始まる前の余分")
+            }
+            // 歌詞終了後10秒以上続く末尾（拍手・クレジット等）
+            if let last = lastLyric, end - last > 14 {
+                end = last + 8
+                reasons.append("歌詞終了後の余分")
+            }
+        }
+        // 安全弁：切りすぎ防止
+        start = max(0, min(start, duration * 0.5))
+        end = min(duration, max(end, start + 10))
+        if start < 0.5 { start = 0 }
+        if duration - end < 0.5 { end = duration }
+        let cut = start + (duration - end)
+        let reason = cut > 1.0 && !reasons.isEmpty
+            ? "自動トリミング：\(reasons.joined(separator: "・"))（約\(Int(cut.rounded()))秒カット、手動調整もできるよ）"
+            : ""
+        return (start, end, reason)
+    }
+
     /// AVAssetExportSessionでトリミング書き出し（m4a）
     static func exportTrimmed(source: URL, start: Double, end: Double,
                               to destination: URL) async throws {

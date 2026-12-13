@@ -1,10 +1,13 @@
 import Foundation
 import CoreML
+import AppleArchive
+import System
 
 /// 歌詞タイミング修正モジュール。
-/// 本命は Demucs vocals-only CoreML + MMS-FA CoreML の逐次実行（個人利用、CC BY-NC）。
-/// モデルはIPAに同梱せず初回ダウンロードする設計。現状はダウンロード基盤＋
-/// 手動オフセット補正まで実装し、推論部はモデル配置後に有効化する。
+/// Demucs vocals-only CoreML + MMS-FA CoreML の逐次実行（個人利用）。
+/// モデルはIPAに同梱せず、Hugging Faceから初回ダウンロードする。
+/// - Demucs: tlfares/htdemucs-vocals-coreml（33.5MB、Apple Archive内に Vocals.mlmodelc、MIT）
+/// - MMS-FA: matthewmorrone/MMS-ForcedAligner-CoreML（582MB zip内に .mlmodelc、CC BY-NC 4.0）
 protocol LyricsAligner {
     func align(audioURL: URL, lines: [LyricLine]) async throws -> [LyricLine]
 }
@@ -12,18 +15,26 @@ protocol LyricsAligner {
 enum AlignmentError: LocalizedError {
     case modelNotDownloaded
     case inferenceNotImplemented
+    case downloadFailed(String)
+    case extractFailed(String)
     var errorDescription: String? {
         switch self {
         case .modelNotDownloaded: return "アライメントモデルが未ダウンロードです"
-        case .inferenceNotImplemented: return "CoreML推論はモデル配置後に有効化されます"
+        case .inferenceNotImplemented: return "モデルは取得済みです。推論エンジンは次のバージョンで有効化されます"
+        case .downloadFailed(let m): return "モデルのダウンロードに失敗しました：\(m)"
+        case .extractFailed(let m): return "モデルの展開に失敗しました：\(m)"
         }
     }
 }
 
 final class CoreMLAligner: LyricsAligner {
-    /// モデル配布先（確定後に設定。Demucs 33.5MB量子化 + MMS-FA int8 約300MB想定）
-    static var demucsModelURL: URL? = nil
-    static var mmsModelURL: URL? = nil
+    static let demucsArchiveURL = URL(string:
+        "https://huggingface.co/tlfares/htdemucs-vocals-coreml/resolve/main/SingAlongModel.aar")!
+    static let mmsZipURL = URL(string:
+        "https://huggingface.co/matthewmorrone/MMS-ForcedAligner-CoreML/resolve/main/MMSForcedAligner.mlmodelc.zip")!
+    // 進捗の重み付け用（実測サイズ）
+    private static let demucsBytes: Double = 33_489_871
+    private static let mmsBytes: Double = 582_253_277
 
     private var modelsDirectory: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -32,24 +43,96 @@ final class CoreMLAligner: LyricsAligner {
         return dir
     }
 
-    var demucsModelPath: URL { modelsDirectory.appendingPathComponent("demucs-vocals.mlmodelc") }
-    var mmsModelPath: URL { modelsDirectory.appendingPathComponent("mms-fa.mlmodelc") }
+    var demucsModelPath: URL { modelsDirectory.appendingPathComponent("Vocals.mlmodelc") }
+    var mmsModelPath: URL { modelsDirectory.appendingPathComponent("MMSForcedAligner.mlmodelc") }
     var isModelReady: Bool {
         FileManager.default.fileExists(atPath: demucsModelPath.path)
             && FileManager.default.fileExists(atPath: mmsModelPath.path)
     }
 
-    /// モデルダウンロード（URL未設定時はエラー）。進捗は0...1
-    func downloadModels(progress: @escaping (Double) -> Void) async throws {
-        guard let demucsURL = Self.demucsModelURL, let mmsURL = Self.mmsModelURL else {
-            throw AlignmentError.modelNotDownloaded
+    /// モデルをダウンロードして展開する。進捗0...1、状態文字列も通知
+    func downloadModels(progress: @escaping (Double) -> Void,
+                        status: @escaping (String) -> Void = { _ in }) async throws {
+        let total = Self.demucsBytes + Self.mmsBytes
+        let fm = FileManager.default
+
+        if !fm.fileExists(atPath: demucsModelPath.path) {
+            status("Demucs（ボーカル分離、約34MB）をダウンロード中…")
+            let archive = modelsDirectory.appendingPathComponent("SingAlongModel.aar")
+            do {
+                _ = try await BackgroundDownloader.shared.download(
+                    from: Self.demucsArchiveURL, to: archive) { p in
+                    progress(Self.demucsBytes * p / total)
+                }
+            } catch {
+                throw AlignmentError.downloadFailed(error.localizedDescription)
+            }
+            status("Demucsを展開中…")
+            do {
+                try Self.extractAppleArchive(archive, to: modelsDirectory)
+            } catch {
+                throw AlignmentError.extractFailed(error.localizedDescription)
+            }
+            try? fm.removeItem(at: archive)
+            guard fm.fileExists(atPath: demucsModelPath.path) else {
+                throw AlignmentError.extractFailed("Vocals.mlmodelcが見つかりませんでした")
+            }
         }
-        for (index, pair) in [(demucsURL, demucsModelPath), (mmsURL, mmsModelPath)].enumerated() {
-            let (temp, _) = try await URLSession.shared.download(from: pair.0)
-            try? FileManager.default.removeItem(at: pair.1)
-            try FileManager.default.moveItem(at: temp, to: pair.1)
-            progress(Double(index + 1) / 2.0)
+        progress(Self.demucsBytes / total)
+
+        if !fm.fileExists(atPath: mmsModelPath.path) {
+            status("MMS-FA（歌詞アライメント、約582MB）をダウンロード中…")
+            let zip = modelsDirectory.appendingPathComponent("MMSForcedAligner.mlmodelc.zip")
+            do {
+                _ = try await BackgroundDownloader.shared.download(
+                    from: Self.mmsZipURL, to: zip) { p in
+                    progress((Self.demucsBytes + Self.mmsBytes * p) / total)
+                }
+            } catch {
+                throw AlignmentError.downloadFailed(error.localizedDescription)
+            }
+            status("MMS-FAを展開中…")
+            do {
+                try ZipExtractor.extract(zipURL: zip, to: modelsDirectory)
+            } catch {
+                throw AlignmentError.extractFailed(error.localizedDescription)
+            }
+            try? fm.removeItem(at: zip)
+            guard fm.fileExists(atPath: mmsModelPath.path) else {
+                throw AlignmentError.extractFailed("MMSForcedAligner.mlmodelcが見つかりませんでした")
+            }
         }
+        progress(1.0)
+        status("モデルをダウンロードしました")
+    }
+
+    /// .aar（Apple Archive / LZFSE）を展開する
+    private static func extractAppleArchive(_ archive: URL, to directory: URL) throws {
+        guard let readStream = ArchiveByteStream.fileStream(
+            path: FilePath(archive.path),
+            mode: .readOnly,
+            options: [],
+            permissions: FilePermissions(rawValue: 0o644)) else {
+            throw AlignmentError.extractFailed("アーカイブを開けませんでした")
+        }
+        defer { try? readStream.close() }
+        guard let decompressStream = ArchiveByteStream.decompressionStream(
+            readingFrom: readStream) else {
+            throw AlignmentError.extractFailed("解凍ストリームを作れませんでした")
+        }
+        defer { try? decompressStream.close() }
+        guard let decodeStream = ArchiveStream.decodeStream(
+            readingFrom: decompressStream) else {
+            throw AlignmentError.extractFailed("デコードストリームを作れませんでした")
+        }
+        defer { try? decodeStream.close() }
+        guard let extractStream = ArchiveStream.extractStream(
+            extractingTo: FilePath(directory.path),
+            flags: [.ignoreOperationNotPermitted]) else {
+            throw AlignmentError.extractFailed("展開ストリームを作れませんでした")
+        }
+        defer { try? extractStream.close() }
+        _ = try ArchiveStream.process(readingFrom: decodeStream, writingTo: extractStream)
     }
 
     func align(audioURL: URL, lines: [LyricLine]) async throws -> [LyricLine] {

@@ -6,6 +6,8 @@ import UIKit
 /// 音源取得 → 候補検索 → ジャケット → 歌詞取得 → （トリミング）→ タグ埋め込み → ライブラリ登録
 @MainActor
 final class ImportPipeline: ObservableObject {
+    /// 画面を離れても取り込みが続くよう共有インスタンスを使う
+    static let shared = ImportPipeline()
     enum Step: String {
         case idle = ""
         case fetchingInfo = "動画情報を取得中…"
@@ -30,7 +32,8 @@ final class ImportPipeline: ObservableObject {
     @Published var lyricsStatus: String = ""
     @Published var selectedCandidateID: Int? = nil
     @Published var queueRemaining: Int = 0
-    @Published var autoAddedCount: Int = 0   // タグ・歌詞付きで候補選択なしに登録した曲数
+    @Published var autoAddedCount: Int = 0
+    @Published var autoTrimReason: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
     private weak var library: LibraryStore? = nil
     private var originalTitle = ""
@@ -39,17 +42,33 @@ final class ImportPipeline: ObservableObject {
 
     var isBusy: Bool { step != .idle && step != .done }
 
-    /// YouTubeリンク取り込み（候補選択・トリミングはUI側で確定）
+    /// YouTubeリンク取り込み（バックグラウンドダウンロード対応。
+    /// 画面を離れても続き、候補選択の準備ができたら通知する）
     func startYouTube(urlString: String) async {
         errorMessage = nil
         guard let videoID = YouTubeService.videoID(from: urlString) else {
             errorMessage = "YouTubeのリンクとして読み取れませんでした"
             return
         }
+        ImportNotifications.requestPermission()
+        // 候補検索・歌詞取得までバックグラウンドで完走できるよう猶予を確保
+        var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "youtube-import") {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
+        }
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
         do {
             step = .fetchingInfo
             let info = try await YouTubeService.fetchInfo(videoID: videoID)
             step = .downloading
+            progress = 0
             let fileURL = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
                 Task { @MainActor in self?.progress = p }
             }
@@ -57,6 +76,9 @@ final class ImportPipeline: ObservableObject {
             let artist = guess.artist.isEmpty ? info.author : guess.artist
             await prepare(fileURL: fileURL, title: guess.title, artist: artist,
                           sourceURL: urlString)
+            if let pending = pendingTrack {
+                ImportNotifications.notifyDownloadReady(title: pending.title)
+            }
         } catch {
             step = .idle
             errorMessage = "取り込みに失敗しました：\(error.localizedDescription)"
@@ -207,10 +229,12 @@ final class ImportPipeline: ObservableObject {
 
         step = .searchingCandidates
         candidates = (try? await MetadataService.search(title: title, artist: artist)) ?? []
+        var candidateDuration: Double = 0
         if let best = MetadataService.best(from: candidates, title: title,
                                            artist: artist, duration: track.duration) {
             apply(candidate: best, to: &track)
             selectedCandidateID = best.trackId
+            candidateDuration = best.duration
         }
 
         if let presetLyrics {
@@ -225,13 +249,9 @@ final class ImportPipeline: ObservableObject {
         }
 
         waveform = await AudioTools.waveformPeaks(url: fileURL)
-        let suggestion = AudioTools.suggestTrim(peaks: waveform, duration: track.duration)
-        trimStart = suggestion.start
-        trimEnd = suggestion.end
-        // 歌詞初行からリードイン提案（MV冒頭カット）
-        if let first = track.lyrics.first, first.time > 3 {
-            trimStart = max(0, min(trimStart, first.time - 1.0))
-        }
+        applyAutoTrim(duration: track.duration,
+                      candidateDuration: candidateDuration,
+                      lyrics: track.lyrics)
 
         pendingTrack = track
         step = .done
@@ -246,6 +266,16 @@ final class ImportPipeline: ObservableObject {
         track.trackNumber = candidate.trackNumber
     }
 
+    /// MV自動トリミングを適用（手動調整は確認画面で可能）
+    func applyAutoTrim(duration: Double, candidateDuration: Double, lyrics: [LyricLine]) {
+        let result = AudioTools.autoTrim(peaks: waveform, duration: duration,
+                                         candidateDuration: candidateDuration,
+                                         lyrics: lyrics)
+        trimStart = result.start
+        trimEnd = result.end
+        autoTrimReason = result.reason
+    }
+
     /// 候補を選び直して歌詞も取り直す
     func selectCandidate(_ candidate: MetadataCandidate) async {
         guard var track = pendingTrack else { return }
@@ -254,6 +284,9 @@ final class ImportPipeline: ObservableObject {
         pendingTrack = track
         await fetchLyrics(into: &track)
         pendingTrack = track
+        applyAutoTrim(duration: track.duration,
+                      candidateDuration: candidate.duration,
+                      lyrics: track.lyrics)
         step = .done
     }
 
@@ -362,6 +395,7 @@ final class ImportPipeline: ObservableObject {
         errorMessage = nil
         lyricsSource = ""
         lyricsStatus = ""
+        autoTrimReason = ""
         selectedCandidateID = nil
         fileQueue = []
         queueRemaining = 0

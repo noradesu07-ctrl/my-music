@@ -85,7 +85,7 @@ struct TrackEditView: View {
                         Button("アライメントを実行") { Task { await runAlignment() } }
                             .disabled(busy)
                     } else {
-                        Text("モデル未ダウンロード（Demucs + MMS-FA、約350MB）")
+                        Text("モデル未ダウンロード（Demucs 約34MB + MMS-FA 約582MB、Wi-Fi推奨）")
                             .font(.caption).foregroundStyle(.secondary)
                         if let modelProgress {
                             ProgressView(value: modelProgress)
@@ -172,10 +172,11 @@ struct TrackEditView: View {
     private func downloadModels() async {
         modelProgress = 0
         do {
-            try await aligner.downloadModels { p in
+            try await aligner.downloadModels(progress: { p in
                 Task { @MainActor in modelProgress = p }
-            }
-            status = "モデルをダウンロードしました"
+            }, status: { message in
+                Task { @MainActor in status = message }
+            })
         } catch {
             status = error.localizedDescription
         }

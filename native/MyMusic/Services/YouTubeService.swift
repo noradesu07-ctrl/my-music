@@ -58,20 +58,17 @@ enum YouTubeService {
         return stream.url
     }
 
-    /// ダウンロードして一時ファイルURLを返す（進捗0...1）
+    /// バックグラウンドでダウンロードしてDocuments内のファイルURLを返す（進捗0...1）
+    /// アプリを離れてもダウンロードが続く
     static func downloadAudio(videoID: String,
                               progress: @escaping (Double) -> Void) async throws -> URL {
         let remote = try await audioStreamURL(videoID: videoID)
-        let (temp, response) = try await URLSession.shared.download(from: remote)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw NSError(domain: "MyMusic", code: 3,
-                          userInfo: [NSLocalizedDescriptionKey: "ダウンロードに失敗しました"])
-        }
-        progress(1.0)
-        let dest = FileManager.default.temporaryDirectory
+        let documents = FileManager.default.urls(for: .documentDirectory,
+                                                 in: .userDomainMask)[0]
+        let dest = documents
+            .appendingPathComponent("Downloads", isDirectory: true)
             .appendingPathComponent("yt-\(videoID).m4a")
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: temp, to: dest)
-        return dest
+        return try await BackgroundDownloader.shared.download(
+            from: remote, to: dest, progress: progress)
     }
 }
