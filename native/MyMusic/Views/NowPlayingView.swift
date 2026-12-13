@@ -38,17 +38,26 @@ struct NowPlayingView: View {
         }
         .fullScreenCover(isPresented: $showLyricsFull) {
             if let track = player.current {
-                LyricsFullView(track: track).environmentObject(player)
+                LyricsFullView(track: track, palette: library.palette(for: track))
+                    .environmentObject(player)
             }
         }
     }
 
+    /// ジャケット実画像のドミナントカラーから作る背景。曲が変わるとクロスフェード
     private var background: some View {
-        let base = player.current?.color ?? Theme.bg
-        return LinearGradient(colors: [base.opacity(0.7), base.opacity(0.28), .black],
-                              startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: player.current?.id)
+        ZStack {
+            Color.black
+            if let track = player.current {
+                let palette = library.palette(for: track)
+                LinearGradient(colors: [palette.backgroundTop, palette.backgroundMid, .black],
+                               startPoint: .top, endPoint: .bottom)
+                    .id(track.id)
+                    .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.6), value: player.current?.id)
     }
 
     private func topBar(_ track: Track) -> some View {
@@ -204,8 +213,9 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
-            .background(track.color.opacity(0.65))
+            .background(library.palette(for: track).lyricsCard)
             .clipShape(RoundedRectangle(cornerRadius: 16))
+            .animation(.easeInOut(duration: 0.6), value: library.palette(for: track))
         }
         .buttonStyle(.plain)
     }
@@ -223,11 +233,12 @@ struct LyricsFullView: View {
     @EnvironmentObject var player: PlayerManager
     @Environment(\.dismiss) private var dismiss
     let track: Track
+    let palette: ArtworkPalette
     @State private var autoScroll = true
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [track.color.opacity(0.75), .black],
+            LinearGradient(colors: [palette.fullscreenTop, .black],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             VStack(spacing: 0) {

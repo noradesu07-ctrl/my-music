@@ -124,16 +124,29 @@ final class LibraryStore: ObservableObject {
     }
 
     // MARK: - ジャケット
+    private var artworkCache: [String: UIImage] = [:]
+
     func saveArtwork(_ data: Data, for trackID: UUID) -> String? {
         let name = trackID.uuidString + ".jpg"
         let url = artworkDirectory.appendingPathComponent(name)
         guard (try? data.write(to: url)) != nil else { return nil }
+        artworkCache[name] = nil
+        ArtworkColor.invalidate(trackID: trackID)
         return name
     }
 
     func artworkImage(for track: Track) -> UIImage? {
         guard let name = track.artworkFileName else { return nil }
-        return UIImage(contentsOfFile: artworkDirectory.appendingPathComponent(name).path)
+        if let cached = artworkCache[name] { return cached }
+        guard let image = UIImage(contentsOfFile: artworkDirectory.appendingPathComponent(name).path)
+        else { return nil }
+        artworkCache[name] = image
+        return image
+    }
+
+    /// ジャケット実画像から抽出した色パレット（曲ごとにキャッシュ）
+    func palette(for track: Track) -> ArtworkPalette {
+        ArtworkColor.palette(for: track, image: artworkImage(for: track))
     }
 
     // MARK: - ファイル取り込み

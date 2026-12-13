@@ -381,7 +381,7 @@ struct ImportView: View {
                             Image(systemName: "folder")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("ファイルから取り込む").font(.system(size: 16, weight: .semibold))
-                                Text("MP3 / M4A / WAV / LRC（候補を選んでから登録）")
+                                Text("MP3 / M4A / WAV / LRC（タグ・歌詞付きはそのまま追加）")
                                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
                             }
                             Spacer()
@@ -434,6 +434,12 @@ struct ImportView: View {
                     .padding(16)
                     .background(Theme.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    if pipeline.autoAddedCount > 0 {
+                        Text("\(pipeline.autoAddedCount)曲はタグ・ジャケット・歌詞が揃っていたので、そのままライブラリに追加したよ")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.sub)
+                    }
                 }
                 .padding(.horizontal, 16)
             }
@@ -447,7 +453,7 @@ struct ImportView: View {
                     let audio = library.copyImportFiles(urls)
                     if !audio.isEmpty {
                         Task {
-                            await pipeline.startFiles(audio)
+                            await pipeline.startFiles(audio, library: library)
                             if pipeline.pendingTrack != nil { showConfirm = true }
                         }
                     }

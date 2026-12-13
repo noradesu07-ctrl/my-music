@@ -276,4 +276,124 @@ enum LyricsService {
         }
         return s.trimmingCharacters(in: .whitespaces)
     }
+
+    // MARK: - 埋め込み歌詞（ID3v2 SYLT / USLT）
+    /// MP3ファイル内のSYLT（時間付き）/USLT（プレーン）を読む。無ければ空
+    static func embeddedLyrics(fromFileAt url: URL) -> (synced: [LyricLine], plain: String) {
+        guard let data = try? Data(contentsOf: url), data.count > 10,
+              data[0] == 0x49, data[1] == 0x44, data[2] == 0x33 else {  // "ID3"
+            return ([], "")
+        }
+        let major = data[3]
+        let tagSize = (Int(data[6] & 0x7F) << 21) | (Int(data[7] & 0x7F) << 14)
+            | (Int(data[8] & 0x7F) << 7) | Int(data[9] & 0x7F)
+        var offset = 10
+        let end = min(data.count, 10 + tagSize)
+        var synced: [LyricLine] = []
+        var plain = ""
+        while offset + 10 <= end {
+            let frameID = String(bytes: data[offset..<offset + 4], encoding: .ascii) ?? ""
+            if frameID.trimmingCharacters(in: .whitespaces).isEmpty || data[offset] == 0 { break }
+            let sizeBytes = data[offset + 4..<offset + 8]
+            let frameSize: Int
+            if major >= 4 {
+                frameSize = sizeBytes.reduce(0) { ($0 << 7) | Int($1 & 0x7F) }
+            } else {
+                frameSize = sizeBytes.reduce(0) { ($0 << 8) | Int($1) }
+            }
+            let payloadStart = offset + 10
+            guard frameSize > 0, payloadStart + frameSize <= data.count else { break }
+            let payload = data[payloadStart..<payloadStart + frameSize]
+            if frameID == "SYLT" {
+                synced = parseSYLT(payload)
+            } else if frameID == "USLT" {
+                plain = parseUSLT(payload)
+            }
+            offset = payloadStart + frameSize
+        }
+        if plain.isEmpty, !synced.isEmpty {
+            plain = synced.map(\.text).joined(separator: "\n")
+        }
+        let cleaned = clean(plain: plain, synced: synced)
+        return (cleaned.synced, cleaned.plain)
+    }
+
+    private static func parseSYLT(_ payload: Data) -> [LyricLine] {
+        // encoding(1) + language(3) + timestampFormat(1) + contentType(1) + descriptor + entries
+        guard payload.count > 6 else { return [] }
+        let encoding = payload[payload.startIndex]
+        var pos = payload.startIndex + 6
+        guard let descriptorEnd = nullTerminator(in: payload, from: pos, encoding: encoding)
+        else { return [] }
+        pos = descriptorEnd
+        var lines: [LyricLine] = []
+        while pos < payload.endIndex {
+            guard let textEnd = nullTerminator(in: payload, from: pos, encoding: encoding)
+            else { break }
+            let text = decodeText(payload[pos..<textEnd - terminatorWidth(encoding)],
+                                  encoding: encoding)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            pos = textEnd
+            guard pos + 4 <= payload.endIndex else { break }
+            let ms = payload[pos..<pos + 4].reduce(0) { ($0 << 8) | Int($1) }
+            pos += 4
+            if !text.isEmpty {
+                lines.append(LyricLine(time: Double(ms) / 1000, text: text))
+            }
+        }
+        return lines.sorted { $0.time < $1.time }
+    }
+
+    private static func parseUSLT(_ payload: Data) -> String {
+        // encoding(1) + language(3) + descriptor + text
+        guard payload.count > 4 else { return "" }
+        let encoding = payload[payload.startIndex]
+        let pos = payload.startIndex + 4
+        guard let descriptorEnd = nullTerminator(in: payload, from: pos, encoding: encoding)
+        else { return "" }
+        return decodeText(payload[descriptorEnd..<payload.endIndex], encoding: encoding)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func terminatorWidth(_ encoding: UInt8) -> Int {
+        (encoding == 1 || encoding == 2) ? 2 : 1
+    }
+
+    /// null終端の直後の位置を返す
+    private static func nullTerminator(in data: Data, from start: Int, encoding: UInt8) -> Int? {
+        let width = terminatorWidth(encoding)
+        var i = start
+        while i + width <= data.endIndex {
+            if width == 1 {
+                if data[i] == 0 { return i + 1 }
+                i += 1
+            } else {
+                if data[i] == 0, data[i + 1] == 0 { return i + 2 }
+                i += 2
+            }
+        }
+        return nil
+    }
+
+    private static func decodeText(_ data: Data, encoding: UInt8) -> String {
+        switch encoding {
+        case 1:
+            // UTF-16: BOMで判定。BOM無しは0バイトの位置でLE/BEを推定（既定LE）
+            if data.count >= 2, data[data.startIndex] == 0xFF, data[data.startIndex + 1] == 0xFE {
+                return String(data: data.dropFirst(2), encoding: .utf16LittleEndian) ?? ""
+            }
+            if data.count >= 2, data[data.startIndex] == 0xFE, data[data.startIndex + 1] == 0xFF {
+                return String(data: data.dropFirst(2), encoding: .utf16BigEndian) ?? ""
+            }
+            var zeroEven = 0, zeroOdd = 0
+            for (i, byte) in data.enumerated() where byte == 0 {
+                if i % 2 == 0 { zeroEven += 1 } else { zeroOdd += 1 }
+            }
+            return String(data: data,
+                          encoding: zeroEven > zeroOdd ? .utf16BigEndian : .utf16LittleEndian) ?? ""
+        case 2: return String(data: data, encoding: .utf16BigEndian) ?? ""
+        case 3: return String(data: data, encoding: .utf8) ?? ""
+        default: return String(data: data, encoding: .isoLatin1) ?? ""
+        }
+    }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import UIKit
 
 /// 取り込みパイプライン：
 /// 音源取得 → 候補検索 → ジャケット → 歌詞取得 → （トリミング）→ タグ埋め込み → ライブラリ登録
@@ -29,7 +30,9 @@ final class ImportPipeline: ObservableObject {
     @Published var lyricsStatus: String = ""
     @Published var selectedCandidateID: Int? = nil
     @Published var queueRemaining: Int = 0
+    @Published var autoAddedCount: Int = 0   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
+    private weak var library: LibraryStore? = nil
     private var originalTitle = ""
     private var originalArtist = ""
     private var embeddedArtwork: Data? = nil
@@ -60,23 +63,40 @@ final class ImportPipeline: ObservableObject {
         }
     }
 
-    /// ファイル取り込み（複数可。1曲ずつ候補選択→確認して登録）
-    func startFiles(_ urls: [URL]) async {
+    /// ファイル取り込み（複数可。タグ・ジャケット・歌詞が揃った曲は候補選択なしで直接登録、
+    /// 何か欠けている曲だけ1曲ずつ候補選択→確認して登録）
+    func startFiles(_ urls: [URL], library: LibraryStore) async {
         errorMessage = nil
+        self.library = library
+        autoAddedCount = 0
         fileQueue = urls
         queueRemaining = urls.count
         await nextInQueue()
     }
 
-    /// 次のファイルを候補選択画面へ。残りが無ければfalse
+    /// 次の「確認が必要な」ファイルを候補選択画面へ。揃った曲は直接登録して読み飛ばす。
+    /// 確認待ちが用意できたらtrue、キューが空ならfalse
+    @discardableResult
     func nextInQueue() async -> Bool {
-        guard !fileQueue.isEmpty else { queueRemaining = 0; return false }
-        let url = fileQueue.removeFirst()
-        queueRemaining = fileQueue.count
-        // 埋め込みメタデータ・同名LRCを読む
+        while !fileQueue.isEmpty {
+            let url = fileQueue.removeFirst()
+            queueRemaining = fileQueue.count
+            if await prepareFile(url) {
+                return true   // 候補選択画面で確認待ち
+            }
+            // 揃っていた曲は登録済み。次のファイルへ
+        }
+        queueRemaining = 0
+        step = .idle
+        return false
+    }
+
+    /// 1ファイルを調べる。タグ・ジャケット・歌詞が全部あれば直接登録してfalse、
+    /// 欠けがあれば候補選択の準備をしてtrue
+    private func prepareFile(_ url: URL) async -> Bool {
         let asset = AVURLAsset(url: url)
-        var title = url.deletingPathExtension().lastPathComponent
-        var artist = ""
+        var tagTitle = ""
+        var tagArtist = ""
         var album = ""
         embeddedArtwork = nil
         if let items = try? await asset.load(.commonMetadata) {
@@ -88,36 +108,89 @@ final class ImportPipeline: ObservableObject {
                 }
                 guard let value = try? await item.load(.stringValue), !value.isEmpty else { continue }
                 switch key {
-                case .commonKeyTitle: title = value
-                case .commonKeyArtist: artist = value
+                case .commonKeyTitle: tagTitle = value
+                case .commonKeyArtist: tagArtist = value
                 case .commonKeyAlbumName: album = value
                 default: break
                 }
             }
         }
+        // 埋め込み歌詞（MP3: SYLT/USLT、M4A: ©lyr等）と同名LRC
+        var embedded = LyricsService.embeddedLyrics(fromFileAt: url)
+        if embedded.synced.isEmpty, embedded.plain.isEmpty,
+           let items = try? await asset.load(.metadata) {
+            for item in items {
+                let id = item.identifier?.rawValue.lowercased() ?? ""
+                guard id.contains("lyr") || id.contains("uslt") else { continue }
+                if let text = try? await item.load(.stringValue), !text.isEmpty {
+                    let lines = LyricsService.parseLRC(text)
+                    embedded = lines.isEmpty ? ([], text) : (lines, lines.map(\.text).joined(separator: "\n"))
+                    break
+                }
+            }
+        }
+        let lrcURL = url.deletingPathExtension().appendingPathExtension("lrc")
+        var lrcLines: [LyricLine] = []
+        if let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
+            lrcLines = LyricsService.parseLRC(text)
+        }
+        let hasLyrics = !embedded.synced.isEmpty || !embedded.plain.isEmpty || !lrcLines.isEmpty
+        let isComplete = !tagTitle.isEmpty && !tagArtist.isEmpty
+            && embeddedArtwork != nil && hasLyrics
+
+        if isComplete, let library {
+            // 候補選択なしでそのまま登録
+            let duration = (try? await asset.load(.duration).seconds) ?? 0
+            var track = Track(title: tagTitle, artist: tagArtist, album: album,
+                              fileName: url.lastPathComponent,
+                              duration: duration.isFinite ? duration : 0)
+            if !lrcLines.isEmpty {
+                track.lyrics = lrcLines
+                track.plainLyrics = lrcLines.map(\.text).joined(separator: "\n")
+            } else {
+                track.lyrics = embedded.synced
+                track.plainLyrics = embedded.plain
+            }
+            if let artwork = embeddedArtwork, let image = UIImage(data: artwork) {
+                track.hue = ArtworkColor.extract(image).hue
+            }
+            candidates = []
+            selectedCandidateID = nil
+            pendingTrack = track
+            pendingFileURL = url
+            trimStart = 0
+            trimEnd = track.duration
+            if await finalize(library: library, rewriteTags: false) != nil {
+                autoAddedCount += 1
+            }
+            return false
+        }
+
+        // 欠けがある曲：候補選択フローへ（埋め込み歌詞があればそれを優先して取得を省く）
+        var title = tagTitle.isEmpty
+            ? url.deletingPathExtension().lastPathComponent : tagTitle
+        var artist = tagArtist
         if artist.isEmpty {
             let guess = MetadataService.guess(from: title)
             if !guess.artist.isEmpty { artist = guess.artist; title = guess.title }
         }
         if artist.isEmpty { artist = "不明なアーティスト" }
-        await prepare(fileURL: url, title: title, artist: artist, album: album, sourceURL: nil)
-        // 同名 .lrc があれば歌詞として優先
-        let lrcURL = url.deletingPathExtension().appendingPathExtension("lrc")
-        if var track = pendingTrack, track.lyrics.isEmpty,
-           let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
-            let lines = LyricsService.parseLRC(text)
-            if !lines.isEmpty {
-                track.lyrics = lines
-                track.plainLyrics = lines.map(\.text).joined(separator: "\n")
-                pendingTrack = track
-                lyricsSource = "同名LRCファイル"
-                lyricsStatus = "同名LRCから\(lines.count)行"
-            }
+        let preset: (synced: [LyricLine], plain: String, source: String)?
+        if !lrcLines.isEmpty {
+            preset = (lrcLines, lrcLines.map(\.text).joined(separator: "\n"), "同名LRCファイル")
+        } else if hasLyrics {
+            preset = (embedded.synced, embedded.plain, "埋め込み歌詞")
+        } else {
+            preset = nil
         }
+        await prepare(fileURL: url, title: title, artist: artist, album: album,
+                      sourceURL: nil, presetLyrics: preset)
         return true
     }
 
-    private func prepare(fileURL: URL, title: String, artist: String, album: String = "", sourceURL: String?) async {
+    private func prepare(fileURL: URL, title: String, artist: String, album: String = "",
+                         sourceURL: String?,
+                         presetLyrics: (synced: [LyricLine], plain: String, source: String)? = nil) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -140,7 +213,16 @@ final class ImportPipeline: ObservableObject {
             selectedCandidateID = best.trackId
         }
 
-        await fetchLyrics(into: &track)
+        if let presetLyrics {
+            track.lyrics = presetLyrics.synced
+            track.plainLyrics = presetLyrics.plain
+            lyricsSource = presetLyrics.source
+            lyricsStatus = presetLyrics.synced.isEmpty
+                ? "\(presetLyrics.source)・プレーン"
+                : "\(presetLyrics.source)・時間付き\(presetLyrics.synced.count)行"
+        } else {
+            await fetchLyrics(into: &track)
+        }
 
         waveform = await AudioTools.waveformPeaks(url: fileURL)
         let suggestion = AudioTools.suggestTrim(peaks: waveform, duration: track.duration)
@@ -210,7 +292,7 @@ final class ImportPipeline: ObservableObject {
     }
 
     /// 確定：トリミング適用 → Documentsへ配置 → ジャケット保存 → タグ埋め込み
-    func finalize(library: LibraryStore) async -> Track? {
+    func finalize(library: LibraryStore, rewriteTags: Bool = true) async -> Track? {
         guard var track = pendingTrack, let source = pendingFileURL else { return nil }
         step = .trimming
         let documents = library.documentsURL
@@ -231,8 +313,10 @@ final class ImportPipeline: ObservableObject {
             } else {
                 let ext = source.pathExtension.isEmpty ? "m4a" : source.pathExtension
                 dest = documents.appendingPathComponent(safeName + "." + ext)
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.copyItem(at: source, to: dest)
+                if dest.standardizedFileURL != source.standardizedFileURL {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.copyItem(at: source, to: dest)
+                }
             }
         } catch {
             step = .idle
@@ -251,8 +335,13 @@ final class ImportPipeline: ObservableObject {
         if artworkData == nil { artworkData = embeddedArtwork }
         if let artworkData {
             track.artworkFileName = library.saveArtwork(artworkData, for: track.id)
+            if let image = UIImage(data: artworkData) {
+                track.hue = ArtworkColor.extract(image).hue
+            }
         }
-        try? TagWriter.writeMP3Tags(to: dest, track: track, artworkData: artworkData)
+        if rewriteTags {
+            try? TagWriter.writeMP3Tags(to: dest, track: track, artworkData: artworkData)
+        }
         TagWriter.writeLRC(for: track, beside: dest)
 
         library.add(track)
