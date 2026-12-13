@@ -17,9 +17,9 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     Text(greeting)
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 22, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
                     chips
                     shortcuts
@@ -33,9 +33,10 @@ struct HomeView: View {
                     shelf(title: "あなたへのおすすめ", tracks: Array(library.tracks.shuffled()))
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .background(Theme.bg)
+            .background(ScreenBackground())
             .navigationBarHidden(true)
         }
     }
@@ -43,15 +44,7 @@ struct HomeView: View {
     private var chips: some View {
         HStack(spacing: 8) {
             ForEach(["すべて", "音楽", "お気に入り"], id: \.self) { name in
-                Button { chip = name } label: {
-                    Text(name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(chip == name ? Theme.green : Color.white.opacity(0.12))
-                        .foregroundStyle(chip == name ? .black : .white)
-                        .clipShape(Capsule())
-                }
+                ChipView(name: name, selected: chip == name) { chip = name }
             }
             Spacer()
         }
@@ -63,38 +56,42 @@ struct HomeView: View {
             ForEach(Array(library.tracks.prefix(6))) { track in
                 Button { player.play(track, in: library.tracks) } label: {
                     HStack(spacing: 0) {
-                        JacketView(track: track, size: 56, radius: 4)
+                        JacketView(track: track, size: 48, radius: 5)
                         Text(track.title)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                             .padding(.horizontal, 8)
                         Spacer(minLength: 0)
                     }
-                    .frame(height: 56)
-                    .background(Color.white.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .frame(height: 52)
+                    .background(Theme.elevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.hairline, lineWidth: 0.5))
                 }
+                .buttonStyle(PressableStyle())
             }
         }
     }
 
     private func shelf(title: String, tracks: [Track]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             Text(title)
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold)).tracking(-0.3)
                 .foregroundStyle(.white)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     ForEach(tracks) { track in
                         Button { player.play(track, in: library.tracks) } label: {
                             ShelfCard(track: track)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableStyle())
                     }
                 }
+                .padding(.vertical, 2)
             }
+            .scrollClipDisabled()
         }
     }
 }

@@ -12,9 +12,9 @@ struct NowPlayingView: View {
             background
             if let track = player.current {
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 18) {
                         topBar(track)
-                        JacketView(track: track, size: 320, radius: 12)
+                        JacketView(track: track, size: 318, radius: 14)
                             .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
                         titleRow(track)
                         seekBar
@@ -45,7 +45,7 @@ struct NowPlayingView: View {
 
     private var background: some View {
         let base = player.current?.color ?? Theme.bg
-        return LinearGradient(colors: [base.opacity(0.85), base.opacity(0.35), .black],
+        return LinearGradient(colors: [base.opacity(0.7), base.opacity(0.28), .black],
                               startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .animation(.easeInOut(duration: 0.6), value: player.current?.id)
@@ -90,11 +90,11 @@ struct NowPlayingView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.system(size: 22, weight: .bold)).tracking(-0.3)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text(track.artist)
-                    .font(.system(size: 16))
+                    .font(.system(size: 15))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(1)
             }
@@ -189,21 +189,21 @@ struct NowPlayingView: View {
                 }
                 if track.lyrics.isEmpty {
                     Text("歌詞がありません")
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 19, weight: .bold))
                         .foregroundStyle(.black.opacity(0.55))
                 } else {
                     ForEach(Array(track.adjustedLyrics.prefix(4))) { line in
                         Text(line.text)
-                            .font(.system(size: 20, weight: .bold))
+                            .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(isActive(line, in: track) ? .white : .black.opacity(0.55))
                             .multilineTextAlignment(.leading)
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
-            .background(track.color.opacity(0.75))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(18)
+            .background(track.color.opacity(0.65))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
@@ -225,7 +225,7 @@ struct LyricsFullView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [track.color.opacity(0.9), .black],
+            LinearGradient(colors: [track.color.opacity(0.75), .black],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
@@ -249,7 +249,7 @@ struct LyricsFullView: View {
                         VStack(alignment: .leading, spacing: 22) {
                             ForEach(Array(track.adjustedLyrics.enumerated()), id: \.element.id) { index, line in
                                 Text(line.text)
-                                    .font(.system(size: 30, weight: .bold))
+                                    .font(.system(size: 28, weight: .bold)).tracking(-0.3)
                                     .foregroundStyle(.white.opacity(opacity(for: index)))
                                     .blur(radius: blur(for: index))
                                     .id(index)

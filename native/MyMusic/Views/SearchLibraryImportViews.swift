@@ -26,7 +26,7 @@ struct SearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("検索")
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.gray)
@@ -36,13 +36,13 @@ struct SearchView: View {
                             .onSubmit { saveRecent() }
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: 48)
+                    .frame(height: 44)
                     .background(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
 
                     if query.isEmpty {
                         if !recents.isEmpty {
-                            Text("最近の検索").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                            Text("最近の検索").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                             ForEach(recents, id: \.self) { term in
                                 Button { query = term } label: {
                                     HStack {
@@ -55,7 +55,7 @@ struct SearchView: View {
                                 }
                             }
                         }
-                        Text("すべて見る").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                        Text("すべて見る").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         categoryTiles
                     } else if results.isEmpty {
                         Text("「\(query)」の結果はありません")
@@ -73,7 +73,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .background(Theme.bg)
+            .background(ScreenBackground())
             .navigationBarHidden(true)
         }
     }
@@ -98,14 +98,15 @@ struct SearchView: View {
             ForEach(cats, id: \.0) { name, color in
                 Button { query = name == "お気に入り" ? "" : name } label: {
                     ZStack(alignment: .topLeading) {
-                        color
+                        LinearGradient(colors: [color.opacity(0.85), color.opacity(0.45)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
                         Text(name)
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(12)
                     }
-                    .frame(height: 100)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
         }
@@ -158,7 +159,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("ライブラリ")
-                            .font(.system(size: 28, weight: .bold))
+                            .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                             .foregroundStyle(.white)
                         Spacer()
                         Button { showNewPlaylist = true } label: {
@@ -193,7 +194,7 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .background(Theme.bg)
+            .background(ScreenBackground())
             .navigationBarHidden(true)
             .alert("新しいプレイリスト", isPresented: $showNewPlaylist) {
                 TextField("名前", text: $newPlaylistName)
@@ -215,15 +216,7 @@ struct LibraryView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(["すべて", "プレイリスト", "お気に入り", "最近追加"], id: \.self) { name in
-                    Button { chip = name } label: {
-                        Text(name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(chip == name ? Theme.green : Color.white.opacity(0.12))
-                            .foregroundStyle(chip == name ? .black : .white)
-                            .clipShape(Capsule())
-                    }
+                    ChipView(name: name, selected: chip == name) { chip = name }
                 }
             }
         }
@@ -291,7 +284,7 @@ struct PlaylistDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(title)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                     .foregroundStyle(.white)
                 Text("\(tracks.count)曲 ・ \(totalText)")
                     .font(.system(size: 13))
@@ -326,7 +319,7 @@ struct PlaylistDetailView: View {
             }
             .padding(.horizontal, 16)
         }
-        .background(Theme.bg)
+        .background(ScreenBackground())
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -349,7 +342,7 @@ struct ImportView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("取り込み")
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
 
                     Button { showPicker = true } label: {
@@ -366,7 +359,7 @@ struct ImportView: View {
                         .foregroundStyle(.white)
                         .padding(16)
                         .background(Theme.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -409,11 +402,11 @@ struct ImportView: View {
                     }
                     .padding(16)
                     .background(Theme.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .padding(.horizontal, 16)
             }
-            .background(Theme.bg)
+            .background(ScreenBackground())
             .navigationBarHidden(true)
             .fileImporter(isPresented: $showPicker,
                           allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav,
@@ -446,7 +439,7 @@ struct ImportConfirmView: View {
                         HStack(spacing: 12) {
                             JacketView(track: track, size: 64, radius: 8)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title).font(.system(size: 18, weight: .bold))
+                                Text(track.title).font(.system(size: 17, weight: .bold))
                                     .foregroundStyle(.white)
                                 Text(track.artist).foregroundStyle(Theme.sub)
                                 Text(track.lyrics.isEmpty ? "歌詞なし" : "歌詞 \(track.lyrics.count)行")
@@ -455,7 +448,7 @@ struct ImportConfirmView: View {
                         }
 
                         if !pipeline.candidates.isEmpty {
-                            Text("候補").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                            Text("候補").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                             ForEach(pipeline.candidates.prefix(5)) { candidate in
                                 Button {
                                     Task { await pipeline.selectCandidate(candidate) }
@@ -484,7 +477,7 @@ struct ImportConfirmView: View {
                             }
                         }
 
-                        Text("トリミング").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                        Text("トリミング").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         WaveformTrimView(peaks: pipeline.waveform,
                                          duration: track.duration,
                                          start: $pipeline.trimStart,
@@ -500,7 +493,7 @@ struct ImportConfirmView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.bg)
+            .background(ScreenBackground())
             .navigationTitle("取り込み確認")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

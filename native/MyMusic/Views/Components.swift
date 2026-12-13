@@ -5,6 +5,46 @@ enum Theme {
     static let card = Color(red: 0.094, green: 0.094, blue: 0.094)  // #181818
     static let sub = Color(red: 0.65, green: 0.65, blue: 0.65)      // #a7a7a7
     static let green = Color(red: 0.12, green: 0.84, blue: 0.38)    // #1ed760
+    static let elevated = Color.white.opacity(0.06)
+    static let hairline = Color.white.opacity(0.08)
+}
+
+/// 画面背景：上部だけほんのり明るい縦グラデーション
+struct ScreenBackground: View {
+    var body: some View {
+        LinearGradient(colors: [Color(red: 0.11, green: 0.11, blue: 0.12), Theme.bg, .black],
+                       startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+    }
+}
+
+/// 押下でわずかに沈むボタン
+struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// フィルタチップ（選択時：白地に黒文字）
+struct ChipView: View {
+    let name: String
+    let selected: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(name)
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(selected ? Color.white : Color.white.opacity(0.1))
+                .foregroundStyle(selected ? .black : .white)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+    }
 }
 
 struct JacketView: View {
@@ -20,16 +60,30 @@ struct JacketView: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    LinearGradient(colors: [track.color, track.color.opacity(0.45)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    MeshGradient(width: 3, height: 3, points: [
+                        [0, 0], [0.5, 0], [1, 0],
+                        [0, 0.5], [0.5, 0.5], [1, 0.5],
+                        [0, 1], [0.5, 1], [1, 1]
+                    ], colors: [
+                        Color(hue: track.hue, saturation: 0.45, brightness: 0.55),
+                        Color(hue: track.hue + 0.06, saturation: 0.5, brightness: 0.42),
+                        Color(hue: track.hue - 0.05, saturation: 0.4, brightness: 0.3),
+                        Color(hue: track.hue + 0.03, saturation: 0.55, brightness: 0.48),
+                        Color(hue: track.hue, saturation: 0.38, brightness: 0.62),
+                        Color(hue: track.hue - 0.08, saturation: 0.45, brightness: 0.34),
+                        Color(hue: track.hue - 0.03, saturation: 0.42, brightness: 0.26),
+                        Color(hue: track.hue + 0.05, saturation: 0.48, brightness: 0.38),
+                        Color(hue: track.hue, saturation: 0.35, brightness: 0.2)
+                    ])
                     Image(systemName: "music.note")
-                        .font(.system(size: size * 0.38, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .font(.system(size: size * 0.3, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius))
+        .overlay(RoundedRectangle(cornerRadius: radius).stroke(Theme.hairline, lineWidth: 0.5))
     }
 }
 
@@ -38,14 +92,14 @@ struct TrackRow: View {
     var isCurrent: Bool = false
     var body: some View {
         HStack(spacing: 12) {
-            JacketView(track: track)
+            JacketView(track: track, size: 44, radius: 5)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(.system(size: 16))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(isCurrent ? Theme.green : .white)
                     .lineLimit(1)
                 Text(track.artist)
-                    .font(.system(size: 14))
+                    .font(.system(size: 13))
                     .foregroundStyle(Theme.sub)
                     .lineLimit(1)
             }
@@ -59,7 +113,7 @@ struct TrackRow: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.sub)
         }
-        .frame(minHeight: 64)
+        .frame(minHeight: 58)
         .contentShape(Rectangle())
     }
 }
@@ -67,12 +121,13 @@ struct TrackRow: View {
 struct ShelfCard: View {
     let track: Track
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            JacketView(track: track, size: 148, radius: 8)
+        VStack(alignment: .leading, spacing: 7) {
+            JacketView(track: track, size: 148, radius: 10)
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
             Text(track.title)
-                .font(.system(size: 14, weight: .bold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .lineLimit(2)
+                .lineLimit(1)
             Text(track.artist)
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.sub)

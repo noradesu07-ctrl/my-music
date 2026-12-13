@@ -36,10 +36,10 @@ struct MiniPlayerView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            JacketView(track: track, size: 40, radius: 6)
+            JacketView(track: track, size: 38, radius: 7)
             VStack(alignment: .leading, spacing: 1) {
                 Text(track.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 if placement == .expanded {
@@ -70,9 +70,9 @@ struct MiniPlayerView: View {
             GeometryReader { geo in
                 Rectangle()
                     .fill(.white)
-                    .frame(width: geo.size.width * progress, height: 2)
+                    .frame(width: geo.size.width * progress, height: 1.5)
             }
-            .frame(height: 2)
+            .frame(height: 1.5)
         }
         .contentShape(Rectangle())
     }
