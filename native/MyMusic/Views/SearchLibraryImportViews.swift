@@ -569,7 +569,9 @@ struct ImportView: View {
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showPicker = false
     @State private var youtubeURL = ""
-    @State private var showConfirm = false
+    // Boolだと「別タブで自動表示を試みて失敗し、trueのまま残る」と
+    // ボタンを押しても true→true で何も起きなくなるため、毎回新しいIDで出す
+    @State private var confirmPresentationID: UUID? = nil
 
     var body: some View {
         NavigationStack {
@@ -638,7 +640,7 @@ struct ImportView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
                     if pipeline.pendingTrack != nil && !pipeline.isBusy {
-                        Button { showConfirm = true } label: {
+                        Button { confirmPresentationID = UUID() } label: {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
                                 Text("候補を選ぶ（ダウンロード済み）")
@@ -647,10 +649,13 @@ struct ImportView: View {
                                 Image(systemName: "chevron.right")
                             }
                             .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
                             .background(Theme.green)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .contentShape(RoundedRectangle(cornerRadius: 14))
                         }
+                        .buttonStyle(.plain)
                     }
                     if !pipeline.compressionReport.isEmpty {
                         Text(pipeline.compressionReport)
@@ -676,17 +681,17 @@ struct ImportView: View {
                     if !audio.isEmpty {
                         Task {
                             await pipeline.startFiles(audio, library: library)
-                            if pipeline.pendingTrack != nil { showConfirm = true }
+                            if pipeline.pendingTrack != nil { confirmPresentationID = UUID() }
                         }
                     }
                 }
             }
-            .sheet(isPresented: $showConfirm) {
+            .sheet(item: $confirmPresentationID) { _ in
                 ImportConfirmView(pipeline: pipeline)
                     .environmentObject(library)
             }
             .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
-                if newValue != nil && !pipeline.isBusy { showConfirm = true }
+                if newValue != nil && !pipeline.isBusy { confirmPresentationID = UUID() }
             }
         }
     }
