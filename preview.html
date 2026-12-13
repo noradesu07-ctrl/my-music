@@ -205,6 +205,25 @@
 </div>
 
 <script>
+  // セーフエリア再現: PCブラウザでは env(safe-area-inset-*) が 0 になり、
+  // アプリの検索窓が Dynamic Island / ステータスバーに重なってしまう。
+  // 同一オリジンの iframe に CSS 変数を注入して実機相当の余白を持たせる。
+  (function () {
+    var frame = document.getElementById("app");
+    function injectSafeArea() {
+      try {
+        var doc = frame.contentDocument;
+        if (!doc || !doc.head) return;
+        var style = doc.createElement("style");
+        style.textContent =
+          ":root{--safe-top:47px !important;--safe-bottom:20px !important;}";
+        doc.head.appendChild(style);
+      } catch (e) { /* 読み込み前・別オリジン時は無視 */ }
+    }
+    frame.addEventListener("load", injectSafeArea);
+    injectSafeArea();
+  })();
+
   // ステータスバーの時計を現在時刻にする
   function tick() {
     var d = new Date();
