@@ -30,15 +30,18 @@ jobs:
       - name: Simulator screenshot
         continue-on-error: true
         run: |
+          set -x
           xcodebuild -project MyMusic.xcodeproj -scheme MyMusic -configuration Debug -sdk iphonesimulator -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build
           APP=$(find build-sim -name "MyMusic.app" | head -1)
-          DEVICE=$(xcrun simctl list devices available | grep -E "iPhone 1[67]" | head -1 | grep -oE "[0-9A-F-]{36}")
+          DEVICE=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}")
+          echo "DEVICE=$DEVICE APP=$APP"
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" "$APP"
           xcrun simctl launch "$DEVICE" com.noradesu.mymusic
-          sleep 5
+          sleep 8
           xcrun simctl io "$DEVICE" screenshot screenshot-home.png
+          ls -lh screenshot-home.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
