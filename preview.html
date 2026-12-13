@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyMusic ネイティブ版プレビュー</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: #0a0a0a;
+    color: #fff;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 48px;
+    padding: 32px;
+    flex-wrap: wrap;
+  }
+  /* ---------- iPhone フレーム ---------- */
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .phone {
+    width: 402px;            /* 390 + ベゼル12px */
+    height: 856px;           /* 844 + ベゼル12px */
+    background: #1a1a1c;
+    border-radius: 56px;
+    padding: 6px;
+    box-shadow:
+      0 0 0 2px #3a3a3c,
+      0 30px 80px rgba(0,0,0,.8),
+      inset 0 0 0 2px #000;
+    position: relative;
+    flex: none;
+  }
+  /* サイドボタン */
+  .phone::before, .phone::after {
+    content: ""; position: absolute; background: #3a3a3c; border-radius: 2px;
+  }
+  .phone::before { left: -3px; top: 190px; width: 3px; height: 90px;
+    box-shadow: 0 -70px 0 #3a3a3c, 0 -115px 0 #3a3a3c; }
+  .phone::after  { right: -3px; top: 210px; width: 3px; height: 130px; }
+  .screen {
+    width: 390px; height: 844px;
+    border-radius: 50px;
+    overflow: hidden;
+    position: relative;
+    background: #121212;
+  }
+  .screen iframe {
+    width: 390px; height: 844px;
+    border: 0; display: block;
+    background: #121212;
+  }
+  /* Dynamic Island */
+  .island {
+    position: absolute; top: 11px; left: 50%; transform: translateX(-50%);
+    width: 112px; height: 30px; background: #000; border-radius: 20px;
+    z-index: 10; pointer-events: none;
+  }
+  .island::after {
+    content: ""; position: absolute; right: 12px; top: 50%;
+    transform: translateY(-50%);
+    width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #2c3e50, #000 70%);
+  }
+  /* ステータスバー */
+  .statusbar {
+    position: absolute; top: 0; left: 0; right: 0; height: 50px;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 30px 0 34px;
+    z-index: 9; pointer-events: none;
+    font-size: 15px; font-weight: 600; letter-spacing: .02em;
+    color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,.6);
+  }
+  .statusbar .icons { display: flex; align-items: center; gap: 6px; }
+  /* ホームインジケーター */
+  .homebar {
+    position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%);
+    width: 134px; height: 5px; border-radius: 3px;
+    background: rgba(255,255,255,.85);
+    z-index: 10; pointer-events: none;
+    mix-blend-mode: difference;
+  }
+  .controls { display: flex; gap: 10px; }
+  .controls button {
+    background: #232323; color: #fff; border: 1px solid #333;
+    border-radius: 999px; padding: 9px 18px; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: transform .12s, background .12s;
+  }
+  .controls button:hover { background: #2e2e2e; }
+  .controls button:active { transform: scale(.96); }
+  .controls button.primary { background: #1ed760; color: #000; border-color: #1ed760; }
+
+  /* ---------- サイドパネル ---------- */
+  .panel { max-width: 420px; }
+  .panel h1 { font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; }
+  .panel h1 .green { color: #1ed760; }
+  .panel .lead { color: #a7a7a7; font-size: 15px; line-height: 1.7; margin: 14px 0 28px; }
+  .diff { display: flex; flex-direction: column; gap: 4px; }
+  .diff .row {
+    display: flex; gap: 16px; padding: 16px;
+    background: #161616; border: 1px solid #232323; border-radius: 14px;
+  }
+  .diff .icon {
+    flex: none; width: 42px; height: 42px; border-radius: 12px;
+    background: rgba(30,215,96,.12); color: #1ed760;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .diff h2 { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+  .diff p { font-size: 13.5px; color: #a7a7a7; line-height: 1.65; }
+  .note {
+    margin-top: 22px; padding: 16px; border-radius: 14px;
+    background: #131a15; border: 1px solid #1d2b21;
+    font-size: 13.5px; line-height: 1.7; color: #c9d6cc;
+  }
+  .note b { color: #1ed760; }
+  .caption { color: #777; font-size: 12px; text-align: center; }
+  @media (max-height: 980px) {
+    .phone { transform: scale(.82); margin: -76px 0; }
+  }
+</style>
+</head>
+<body>
+
+<div class="phone-wrap">
+  <div class="phone">
+    <div class="screen">
+      <iframe id="app" src="index.html" title="MyMusic"></iframe>
+      <div class="statusbar">
+        <span id="clock">9:41</span>
+        <span class="icons">
+          <!-- 電波 -->
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <!-- Wi-Fi -->
+          <svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor"><path d="M8 10.6 1.2 3.9a10 10 0 0 1 13.6 0L8 10.6z"/></svg>
+          <!-- バッテリー -->
+          <svg width="27" height="12" viewBox="0 0 27 12"><rect x="0.5" y="0.5" width="22" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="17" height="8" rx="2" fill="currentColor"/><path d="M24.5 4v4a2.2 2.2 0 0 0 0-4z" fill="currentColor" opacity=".45"/></svg>
+        </span>
+      </div>
+      <div class="island"></div>
+      <div class="homebar"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="primary" onclick="document.getElementById('app').src='index.html'">再読み込み</button>
+    <button onclick="window.open('index.html','_blank')">全画面で開く</button>
+  </div>
+  <p class="caption">iPhone 390 × 844 表示。中のアプリはそのまま操作できます</p>
+</div>
+
+<div class="panel">
+  <h1>MyMusic<br><span class="green">ネイティブ版</span>プレビュー</h1>
+  <p class="lead">
+    左の画面が、アプリ化したときの見た目です。画面の中身は今のMyMusicそのもので、
+    Safariのアドレスバーや黒帯がなく、端から端までアプリの画面になります。
+  </p>
+
+  <div class="diff">
+    <div class="row">
+      <div class="icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      </div>
+      <div>
+        <h2>バックグラウンド再生が安定</h2>
+        <p>他のアプリを開いても、画面を消しても再生が止まりません。Web版でたまに起きる「勝手に止まる」がなくなります。</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </div>
+      <div>
+        <h2>ロック画面・Dynamic Island対応</h2>
+        <p>ロック画面とDynamic Islandにジャケットと曲名が出て、再生・一時停止・曲送りがそのまま操作できます。</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg>
+      </div>
+      <div>
+        <h2>曲の取り込みが簡単</h2>
+        <p>ファイルアプリやAirDropで受け取った曲を、そのままアプリで開いて取り込めます。トンネルのアドレス入力は不要になります。</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>
+      </div>
+      <div>
+        <h2>Safariのバー・黒帯なし</h2>
+        <p>アドレスバーも上下の黒帯もなく、ステータスバーからホームインジケーターまで全部アプリの画面です。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    インストールは <b>SideStore</b> 経由。最初に1回だけケーブルでPCとつないで設定すれば、
+    あとはiPhone単体で署名・更新できます（無料Apple IDのため7日ごとの更新ボタンだけ必要）。
+  </div>
+</div>
+
+<script>
+  // ステータスバーの時計を現在時刻にする
+  function tick() {
+    var d = new Date();
+    document.getElementById("clock").textContent =
+      d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  tick(); setInterval(tick, 10000);
+</script>
+</body>
+</html>
