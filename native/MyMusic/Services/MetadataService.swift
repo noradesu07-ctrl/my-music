@@ -36,7 +36,7 @@ let results: [Item]
 }
 
 static func search(title: String, artist: String) async throws -> [MetadataCandidate] {
-let term = "\(artist) \(title)".trimmingCharacters(in:.whitespaces)
+let term = "\(artist) \(title)".trimmingCharacters(in: .whitespaces)
 var comps = URLComponents(string: "https://itunes.apple.com/search")!
 comps.queryItems = [
 URLQueryItem(name: "term", value: term),
@@ -49,16 +49,16 @@ let (data, _) = try await URLSession.shared.data(from: comps.url!)
 let decoded = try JSONDecoder().decode(Response.self, from: data)
 return decoded.results.compactMap { item in
 guard let id = item.trackId, let name = item.trackName else { return nil}
-let art = item.artworkUrl100.map {
+let art = item.artworkUrl100.flatMap {
 URL(string: $0.replacingOccurrences(of: "100x100", with: "600x600"))
-}?? nil
+}
 let year = item.releaseDate.flatMap { Int($0.prefix(4))}
 return MetadataCandidate(
-trackId: id, title: name, artist: item.artistName?? "",
-album: item.collectionName?? "", genre: item.primaryGenreName?? "",
+trackId: id, title: name, artist: item.artistName ?? "",
+album: item.collectionName ?? "", genre: item.primaryGenreName ?? "",
 year: year, trackNumber: item.trackNumber,
-duration: Double(item.trackTimeMillis?? 0) / 1000.0,
-artworkURL: art?? nil)
+duration: Double(item.trackTimeMillis ?? 0) / 1000.0,
+artworkURL: art)
 }
 }
 
@@ -67,10 +67,7 @@ static func best(from candidates: [MetadataCandidate],
 title: String, artist: String, duration: Double) -> MetadataCandidate? {
 func norm(_ s: String) -> String {
 s.lowercased().replacingOccurrences(of: " ", with: "")
-.replacingOccurrences(of: "　", with: "")
-}
-return candidates.max { a, b in
-score(a) < score(b)
+.replacingOccurrences(of: "\u{3000}", with: "")
 }
 func score(_ c: MetadataCandidate) -> Double {
 var s = 0.0
@@ -83,6 +80,7 @@ s += max(0, 20 - abs(c.duration - duration))
 }
 return s
 }
+return candidates.max { a, b in score(a) < score(b)}
 }
 
 static func downloadArtwork(_ url: URL) async -> Data? {
@@ -98,35 +96,15 @@ for junk in ["", "[Official Music Video]", "(Official Music Video)",
 "", "[MV]", "(MV)", "Official Audio", "", " - YouTube"] {
 s = s.replacingOccurrences(of: junk, with: "")
 }
-s = s.trimmingCharacters(in:.whitespaces)
+s = s.trimmingCharacters(in: .whitespaces)
 for sep in [" - ", " – ", " / ", "「"] {
 if let range = s.range(of: sep) {
-let left = String(s[..<range.lowerBound]).trimmingCharacters(in:.whitespaces)
-var right = String(s[range.upperBound...]).trimmingCharacters(in:.whitespaces)
+let left = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+var right = String(s[range.upperBound...]).trimmingCharacters(in: .whitespaces)
 right = right.replacingOccurrences(of: "」", with: "")
-if!left.isEmpty,!right.isEmpty { return (left, right)}
+if !left.isEmpty, !right.isEmpty { return (left, right) }
 }
 }
 return ("", s)
 }
-}    static func best(from candidates: [MetadataCandidate],
-                     title: String, artist: String, duration: Double) -> MetadataCandidate? {
-        func norm(_ s: String) -> String {
-            s.lowercased().replacingOccurrences(of: " ", with: "")
-                .replacingOccurrences(of: "\u{3000}", with: "")
-        }
-        func score(_ c: MetadataCandidate) -> Double {
-            var s = 0.0
-            if norm(c.title) == norm(title) { s += 50 }
-            else if norm(c.title).contains(norm(title)) || norm(title).contains(norm(c.title)) { s += 25 }
-            if norm(c.artist) == norm(artist) { s += 30 }
-            else if norm(c.artist).contains(norm(artist)) || norm(artist).contains(norm(c.artist)) { s += 15 }
-            if duration > 0, c.duration > 0 {
-                s += max(0, 20 - abs(c.duration - duration))
-            }
-            return s
-        }
-        return candidates.max { a, b in score(a) < score(b) }
-    }
-
-
+}
