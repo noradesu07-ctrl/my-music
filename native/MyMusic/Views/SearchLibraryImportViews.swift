@@ -239,7 +239,7 @@ struct SearchView: View {
         // 以前は一番遅いソース（補完検索含む）が返るまで何も出なかった。
         async let appleTask = MetadataService.search(title: q, artist: "")
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
-        let qobuzTask = Task { await Self.fetchQobuz(query: q) }
+        async let qobuzTask = fetchQobuz(query: q)
         let artists = Set(library.tracks.map(\.artist))
         // 1) Appleが返った時点でまず表示（順位はAppleが正）
         let apple = (try? await appleTask) ?? []
@@ -262,13 +262,8 @@ struct SearchView: View {
             unified = mergedSongs; searchedQuery = q; onlineError = nil
             prefetchTop(mergedSongs)
         }
-        // 補完検索は裏で（表示・スピナーは待たない）
-        Task { @MainActor in
-            await self.enrichInBackground(query: q, apple: apple, songs: songs,
-                                          qobuzTask: qobuzTask, artists: artists)
-        }
         // 3) Qobuzが返ったらFLACバッジを付けて更新
-        let qobuz = await qobuzTask.value
+        let qobuz = await qobuzTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !qobuz.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
@@ -281,29 +276,22 @@ struct SearchView: View {
         if !unified.isEmpty { searchCache[q] = unified }
         searchedQuery = q
         searchingOnline = false
-        print("[MyMusic] search \(q) done \(Int(Date().timeIntervalSince(started) * 1000))ms")
-    }
-
-    /// Apple上位で音源が無い曲の補完。終わったらバッジだけ静かに更新する
-    @MainActor
-    private func enrichInBackground(query q: String, apple: [MetadataCandidate],
-                                    songs: [YouTubeMusicService.Song],
-                                    qobuzTask: Task<[QobuzService.QTrack], Never>,
-                                    artists: Set<String>) async {
-        let qobuz = await qobuzTask.value
+        // 補完検索はスピナーを止めた後に（バッジだけ後から更新）
         let extra = await UnifiedSearch.enrichMissing(
             itunes: apple, ytm: songs, qobuz: qobuz,
             qobuzActive: QobuzService.shared.isActive)
-        guard q == query.trimmingCharacters(in: .whitespaces),
-              !extra.ytm.isEmpty || !extra.qobuz.isEmpty else { return }
-        var allSongs = songs
-        allSongs += extra.ytm.filter { e in !allSongs.contains { $0.videoID == e.videoID } }
-        var allQobuz = qobuz
-        allQobuz += extra.qobuz.filter { e in !allQobuz.contains { $0.id == e.id } }
-        unified = UnifiedSearch.merge(query: q, ytm: allSongs, qobuz: allQobuz,
-                                      itunes: apple, libraryArtists: artists)
-        searchCache[q] = unified
-        prefetchTop(unified)
+        if q == query.trimmingCharacters(in: .whitespaces),
+           !extra.ytm.isEmpty || !extra.qobuz.isEmpty {
+            var allSongs = songs
+            allSongs += extra.ytm.filter { e in !allSongs.contains { $0.videoID == e.videoID } }
+            var allQobuz = qobuz
+            allQobuz += extra.qobuz.filter { e in !allQobuz.contains { $0.id == e.id } }
+            unified = UnifiedSearch.merge(query: q, ytm: allSongs, qobuz: allQobuz,
+                                          itunes: apple, libraryArtists: artists)
+            searchCache[q] = unified
+            prefetchTop(unified)
+        }
+        print("[MyMusic] search \(q) done \(Int(Date().timeIntervalSince(started) * 1000))ms")
     }
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
@@ -314,15 +302,11 @@ struct SearchView: View {
                 YouTubeService.prefetch(videoID: videoID)
             }
         }
-        for result in results.prefix(2) {
-            if let qid = result.track.qobuzTrackID {
-                Task { _ = try? await QobuzService.shared.stream(trackID: qid) }
-            }
-        }
     }
 
-    private static func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
-        guard await QobuzService.shared.isActive else { return [] }
+    @MainActor
+    private func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
+        guard QobuzService.shared.isActive else { return [] }
         return (try? await QobuzService.shared.search(query: query, limit: 20)) ?? []
     }
 
