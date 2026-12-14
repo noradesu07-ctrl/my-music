@@ -287,7 +287,7 @@ struct SearchView: View {
                 // 補完検索はApple+YTMが揃った時点で裏で開始（表示は待たない）
                 if !enrichStarted, let apple, let songs {
                     enrichStarted = true
-                    Task { @MainActor in await enrichInBackground(query: q, apple: apple, songs: songs,
+                    Task { @MainActor in await self.enrichInBackground(query: q, apple: apple, songs: songs,
                                                     box: box, artists: artists) }
                 }
             }
