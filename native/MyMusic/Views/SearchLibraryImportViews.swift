@@ -255,12 +255,12 @@ struct SearchView: View {
         // Apple/YTM/Qobuzを並行取得し、返ってきたものから即表示する。
         // 以前は一番遅いソースが返るまで何も出なかった。
         let box = SearchBox()
-        let t1 = Task { box.setApple((try? await MetadataService.search(title: q, artist: "")) ?? []) }
-        let t2 = Task {
+        let t1 = Task.detached { box.setApple((try? await MetadataService.search(title: q, artist: "")) ?? []) }
+        let t2 = Task.detached {
             do { box.setSongs(try await YouTubeMusicService.searchSongs(query: q), failed: false) }
             catch { box.setSongs([], failed: true) }
         }
-        let t3 = Task { box.setQobuz(await fetchQobuz(query: q)) }
+        let t3 = Task.detached { box.setQobuz(await Self.fetchQobuz(query: q)) }
         defer { t1.cancel(); t2.cancel(); t3.cancel() }
         let artists = Set(library.tracks.map(\.artist))
         var shownApple = false, shownSongs = false, shownQobuz = false
@@ -287,7 +287,7 @@ struct SearchView: View {
                 // 補完検索はApple+YTMが揃った時点で裏で開始（表示は待たない）
                 if !enrichStarted, let apple, let songs {
                     enrichStarted = true
-                    Task { await enrichInBackground(query: q, apple: apple, songs: songs,
+                    Task { @MainActor in await enrichInBackground(query: q, apple: apple, songs: songs,
                                                     box: box, artists: artists) }
                 }
             }
@@ -339,9 +339,8 @@ struct SearchView: View {
         }
     }
 
-    @MainActor
-    private func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
-        guard QobuzService.shared.isActive else { return [] }
+    private static func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
+        guard await QobuzService.shared.isActive else { return [] }
         return (try? await QobuzService.shared.search(query: query, limit: 20)) ?? []
     }
 
