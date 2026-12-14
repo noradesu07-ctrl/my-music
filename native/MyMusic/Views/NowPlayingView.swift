@@ -279,12 +279,23 @@ struct NowPlayingView: View {
                         .font(.system(size: 19, weight: .bold))
                         .foregroundStyle(.black.opacity(0.55))
                 } else {
-                    ForEach(Array(track.adjustedLyrics.prefix(4))) { line in
-                        Text(line.text)
-                            .font(.system(size: 19, weight: .bold))
-                            .foregroundStyle(isActive(line, in: track) ? .white : .black.opacity(0.55))
-                            .multilineTextAlignment(.leading)
+                    // 現在行を中心に窓をずらして自動スクロール風に流す
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(visibleLyrics(track), id: \.offset) { index, line in
+                            Text(line.text.isEmpty ? "♪" : line.text)
+                                .font(.system(size: index == (activeIndex(in: track) ?? 0) ? 21 : 19,
+                                              weight: .bold))
+                                .foregroundStyle(index == activeIndex(in: track)
+                                                 ? .white : .black.opacity(0.55))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
+                    .frame(height: 150, alignment: .topLeading)
+                    .clipped()
+                    .animation(.spring(response: 0.45, dampingFraction: 0.9),
+                               value: activeIndex(in: track))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -294,6 +305,15 @@ struct NowPlayingView: View {
             .animation(.easeInOut(duration: 0.6), value: library.palette(for: track))
         }
         .buttonStyle(.plain)
+    }
+
+    private func visibleLyrics(_ track: Track) -> [(offset: Int, element: LyricLine)] {
+        let lines = track.adjustedLyrics
+        guard !lines.isEmpty else { return [] }
+        let active = activeIndex(in: track) ?? 0
+        let start = max(0, min(active - 1, max(0, lines.count - 4)))
+        return Array(lines.enumerated())[start..<min(start + 4, lines.count)]
+            .map { (offset: $0.offset, element: $0.element) }
     }
 
     private func isActive(_ line: LyricLine, in track: Track) -> Bool {
