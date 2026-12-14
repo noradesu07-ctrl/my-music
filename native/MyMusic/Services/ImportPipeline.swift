@@ -268,6 +268,7 @@ final class ImportPipeline: ObservableObject {
             ? LyricsService.fetch(title: title, artist: artist, album: album,
                                   duration: track.duration) { _ in }
             : nil
+        async let analysisTask = AudioTools.analyze(url: fileURL)
         candidates = (try? await candidatesTask) ?? []
         var candidateDuration: Double = 0
         if let best = MetadataService.best(from: candidates, title: title,
@@ -301,7 +302,7 @@ final class ImportPipeline: ObservableObject {
                 : "\(fetched.source)・\(fetched.synced.isEmpty ? "プレーン" : "時間付き\(fetched.synced.count)行")"
         }
 
-        let analysis = await AudioTools.analyze(url: fileURL)
+        let analysis = await analysisTask
         waveform = analysis.peaks
         analysisFrames = analysis.frames
         applyAutoTrim(duration: track.duration,

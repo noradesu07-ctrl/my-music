@@ -31,6 +31,7 @@ enum YouTubeService {
         let kbps: Double
         let isOpus: Bool
         let fileExtension: String
+        var userAgent: String? = nil
     }
 
     static func videoID(from urlString: String) -> String? {
@@ -145,7 +146,7 @@ enum YouTubeService {
 
     /// 次曲などのストリームを先読み（再生開始を即時にする）
     static func prefetch(videoID: String) {
-        Task(priority: .utility) { _ = try? await audioChoices(videoID: videoID) }
+        Task(priority: .userInitiated) { _ = try? await audioChoices(videoID: videoID) }
     }
 
     private static func audioChoices(videoID: String) async throws -> [StreamChoice] {
@@ -163,7 +164,71 @@ enum YouTubeService {
         }
     }
 
+    /// 高速経路：VISIONOSクライアントでInnerTube playerを1回だけ叩く。
+    /// 直接URLが返り、署名解読もplayer.js取得も不要（2026-12実測 約1秒）。
+    /// YouTubeKit経路はwatchページ＋player.js解読で数秒かかるためフォールバック専用。
+    private static let visionUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static func fetchChoicesDirect(videoID: String) async throws -> [StreamChoice] {
+        var client: [String: Any] = [
+            "clientName": "VISIONOS", "clientVersion": "1.02",
+            "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS", "osVersion": "26.5.23O471",
+            "hl": "ja", "gl": "JP", "userAgent": visionUA,
+        ]
+        if let visitor = UserDefaults.standard.string(forKey: "ytVisitorData") {
+            client["visitorData"] = visitor
+        }
+        let body: [String: Any] = [
+            "context": ["client": client], "videoId": videoID,
+            "contentCheckOk": true, "racyCheckOk": true,
+        ]
+        var request = URLRequest(url: URL(string:
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("101", forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue("1.02", forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue(visionUA, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.youtube.com/tv", forHTTPHeaderField: "Referer")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { throw NSError(domain: "MyMusic", code: 5,
+            userInfo: [NSLocalizedDescriptionKey: "高速抽出に失敗しました"]) }
+        if let visitor = (json["responseContext"] as? [String: Any])?["visitorData"] as? String {
+            UserDefaults.standard.set(visitor, forKey: "ytVisitorData")
+        }
+        let status = (json["playabilityStatus"] as? [String: Any])?["status"] as? String
+        let formats = (json["streamingData"] as? [String: Any])?["adaptiveFormats"]
+            as? [[String: Any]] ?? []
+        var choices: [StreamChoice] = []
+        for f in formats {
+            guard let mime = f["mimeType"] as? String, mime.hasPrefix("audio"),
+                  let urlString = f["url"] as? String, let url = URL(string: urlString),
+                  let itag = f["itag"] as? Int else { continue }
+            let bps = (f["averageBitrate"] as? Double) ?? (f["bitrate"] as? Double) ?? 0
+            let kbps = bps > 20_000 ? bps / 1000 : nominalKbps(itag: itag)
+            let isOpus = mime.contains("opus") || [249, 250, 251, 774].contains(itag)
+            choices.append(StreamChoice(
+                url: url, itag: itag,
+                label: "\(isOpus ? "Opus" : "AAC") 約\(Int(kbps.rounded()))kbps",
+                kbps: kbps, isOpus: isOpus,
+                fileExtension: isOpus ? "webm" : "m4a",
+                userAgent: visionUA))
+        }
+        guard status == "OK", !choices.isEmpty else {
+            throw NSError(domain: "MyMusic", code: 6,
+                userInfo: [NSLocalizedDescriptionKey: "高速抽出で再生できませんでした（\(status ?? "不明")）"])
+        }
+        return choices
+    }
+
     private static func fetchChoices(videoID: String) async throws -> [StreamChoice] {
+        if let direct = try? await fetchChoicesDirect(videoID: videoID) {
+            return direct
+        }
         let streams = try await YouTube(videoID: videoID).streams
         let choices = streams.filterAudioOnly().map { choice(from: $0) }
         guard !choices.isEmpty else {
@@ -173,23 +238,16 @@ enum YouTubeService {
         return choices
     }
 
-    /// ストリーミング再生用：最高音質を第一候補、AACをフォールバックに返す。
-    /// 第一候補がAACの場合はフォールバックなし。
+    /// ストリーミング再生用：再生開始の速さ最優先でAAC直行。
+    /// Opus/WebMはAVPlayerで開けない場合があり、試行＋フォールバック待ちが
+    /// 再生開始を数秒遅らせるため使わない（取り込みは従来通りOpus最高音質）。
     static func playbackChoices(videoID: String) async throws
         -> (primary: StreamChoice, fallback: StreamChoice?) {
         let choices = try await audioChoices(videoID: videoID)
-        // Opus再生不可を覚えている端末ではAAC直行（フォールバック待ちを無くす）
-        if opusPlaybackUnsupported,
-           let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps }) {
+        if let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps }) {
             return (aac, nil)
         }
-        let primary = choices.max(by: { qualityScore($0) < qualityScore($1) })!
-        if primary.isOpus {
-            let fallback = choices.filter { !$0.isOpus }
-                .max(by: { $0.kbps < $1.kbps })
-            return (primary, fallback)
-        }
-        return (primary, nil)
+        return (choices.max(by: { qualityScore($0) < qualityScore($1) })!, nil)
     }
 
     /// 取り込み用：最高音質を第一候補、最高AACをフォールバックに返す。
@@ -227,7 +285,8 @@ enum YouTubeService {
             let ext = choice.fileExtension.isEmpty ? "m4a" : choice.fileExtension
             let dest = downloads.appendingPathComponent("yt-\(videoID).\(ext)")
             return try await BackgroundDownloader.shared.download(
-                from: choice.url, to: dest, progress: progress)
+                from: choice.url, to: dest, userAgent: choice.userAgent,
+                progress: progress)
         }
 
         let primary = choices.primary

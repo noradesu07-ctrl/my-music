@@ -223,8 +223,8 @@ struct SearchView: View {
         async let previewTask = MetadataService.search(title: q, artist: "")
         do {
             onlineSongs = try await songsTask
-            if let first = onlineSongs.first {
-                YouTubeService.prefetch(videoID: first.videoID)
+            for song in onlineSongs.prefix(5) {
+                YouTubeService.prefetch(videoID: song.videoID)
             }
         } catch {
             onlineSongs = []

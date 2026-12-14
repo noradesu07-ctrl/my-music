@@ -24,6 +24,9 @@ final class PlayerManager: NSObject, ObservableObject {
     private var timer: Timer?
     private var knownDuration: Double = 0   // YTM等の既知の曲長（ストリームの申告長は信用しない）
     private var endedHandledFor: UUID? = nil
+    /// ユーザーが再生したい状態。isPlaying表示はプレイヤー実状態から同期する
+    private var wantsPlay = false
+    private var statusObservation: NSKeyValueObservation?
 
     override init() {
         super.init()
@@ -48,6 +51,7 @@ final class PlayerManager: NSObject, ObservableObject {
         stopStream()
         streamError = nil
         streamQualityLabel = ""
+        wantsPlay = true
         if track.isStreaming {
             isPlaying = true
             isBuffering = true
@@ -59,9 +63,10 @@ final class PlayerManager: NSObject, ObservableObject {
             player?.delegate = self
             duration = player?.duration ?? track.duration
             player?.play()
-            isPlaying = player != nil
+            isPlaying = player?.isPlaying ?? false
         } else {
-            isPlaying = true
+            isPlaying = false
+            wantsPlay = false
         }
         startTimer()
         // 次曲のストリームを先読みして曲送りを即時に
@@ -95,59 +100,77 @@ final class PlayerManager: NSObject, ObservableObject {
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
             streamQualityLabel = primary?.label ?? ""
-            var item = playStreamItem(url: primary?.url ?? directURL!)
-            isPlaying = true
+            playStreamItem(url: primary?.url ?? directURL!,
+                           userAgent: primary?.userAgent)
             if track.streamVideoID != nil { onPlay?(track) }
+            syncPlaybackState()
             updateNowPlayingInfo()
-
-            // Opus/WebMがAVPlayerで開けない場合はAACへ切り替える（最大約8秒待つ）
-            if let fallback {
-                var waited = 0.0
-                while waited < 4, !Task.isCancelled, current?.id == track.id {
-                    if item.status == .failed { break }
-                    if item.status == .readyToPlay,
-                       (streamPlayer?.currentTime().seconds ?? 0) > 0.3 {
-                        break   // 再生できている
-                    }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    waited += 0.25
-                }
-                let playing = item.status == .readyToPlay
-                    && (streamPlayer?.currentTime().seconds ?? 0) > 0.3
-                if !playing, !Task.isCancelled, current?.id == track.id {
-                    YouTubeService.opusPlaybackUnsupported = true
-                    item = playStreamItem(url: fallback.url)
-                    streamQualityLabel = fallback.label
-                    isPlaying = true
-                    updateNowPlayingInfo()
-                }
-            }
             Task { await enrichStreamingTrack(track) }
         } catch {
             guard current?.id == track.id else { return }
             isBuffering = false
             isPlaying = false
+            wantsPlay = false
             streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
         }
     }
 
     @discardableResult
-    private func playStreamItem(url: URL) -> AVPlayerItem {
+    private func playStreamItem(url: URL, userAgent: String? = nil) -> AVPlayerItem {
         if let streamEndObserver {
             NotificationCenter.default.removeObserver(streamEndObserver)
             self.streamEndObserver = nil
         }
-        let item = AVPlayerItem(url: url)
+        statusObservation?.invalidate()
+        statusObservation = nil
+        var options: [String: Any] = [:]
+        if let userAgent {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": userAgent]
+        }
+        let asset = AVURLAsset(url: url, options: options)
+        let item = AVPlayerItem(asset: asset)
+        // 小さい先読みで即再生（大きいバッファ待ちを作らない）
+        item.preferredForwardBufferDuration = 3
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let avPlayer = AVPlayer(playerItem: item)
-        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        // trueだと十分溜まるまで待つ。false＋playImmediatelyで最速開始
+        avPlayer.automaticallyWaitsToMinimizeStalling = false
         streamPlayer = avPlayer
+        // 実状態の変化を即UIへ（ボタン表示の正はプレイヤー側）
+        statusObservation = avPlayer.observe(\.timeControlStatus,
+                                             options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.syncPlaybackState() }
+        }
         streamEndObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleEnded() }
         }
-        avPlayer.play()
+        if wantsPlay {
+            avPlayer.playImmediately(atRate: 1.0)
+        }
         return item
+    }
+
+    /// isPlaying / isBuffering をプレイヤーの実状態から同期する（唯一の正）。
+    /// 再生中またはバッファ待ち（＝止める操作ができる状態）はpauseアイコン、
+    /// 実際に止まっていればplayアイコンになる。
+    private func syncPlaybackState() {
+        if let streamPlayer {
+            switch streamPlayer.timeControlStatus {
+            case .playing:
+                isPlaying = true; isBuffering = false
+            case .waitingToPlayAtSpecifiedRate:
+                isPlaying = wantsPlay; isBuffering = wantsPlay
+            case .paused:
+                isPlaying = false; isBuffering = false
+            @unknown default:
+                isPlaying = streamPlayer.rate > 0
+            }
+        } else if let player {
+            isPlaying = player.isPlaying
+            isBuffering = false
+        }
     }
 
     /// ストリーミング曲のジャケット保存＋歌詞取得（並行。
@@ -203,6 +226,8 @@ final class PlayerManager: NSObject, ObservableObject {
         streamTask = nil
         streamPlayer?.pause()
         streamPlayer = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
         if let streamEndObserver {
             NotificationCenter.default.removeObserver(streamEndObserver)
             self.streamEndObserver = nil
@@ -211,17 +236,22 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func toggle() {
+        wantsPlay.toggle()
         if let streamPlayer {
-            if streamPlayer.timeControlStatus == .playing {
-                streamPlayer.pause(); isPlaying = false
+            if wantsPlay {
+                streamPlayer.playImmediately(atRate: 1.0)
             } else {
-                streamPlayer.play(); isPlaying = true
+                streamPlayer.pause()
             }
         } else if let player {
-            if player.isPlaying { player.pause() } else { player.play() }
-            isPlaying = player.isPlaying
-        } else {
-            isPlaying.toggle()
+            if wantsPlay { player.play() } else { player.pause() }
+        }
+        // 抽出中（streamPlayer未生成）でもwantsPlayだけ切り替わり、
+        // 生成時にその状態で開始する
+        syncPlaybackState()
+        if streamPlayer == nil, player == nil, current?.isStreaming == true {
+            isPlaying = wantsPlay
+            isBuffering = wantsPlay
         }
         updateNowPlayingInfo()
     }
@@ -248,7 +278,12 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if repeatMode == 1, let first = queue.first {
             start(first)
         } else {
+            wantsPlay = false
             isPlaying = false
+            isBuffering = false
+            streamPlayer?.pause()
+            player?.pause()
+            updateNowPlayingInfo()
         }
     }
 
@@ -266,17 +301,16 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func tick() {
-        guard isPlaying else { return }
+        syncPlaybackState()
         if let streamPlayer {
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
-            isBuffering = streamPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
             // YouTubeのm4aはAVPlayerが曲長を約2倍に申告することがある
             // （366日が10:48表示等）。既知の曲長がある場合はそちらを正とし、
             // 実終了時刻で次曲へ進める（長い無音の間を作らない）。
             if knownDuration > 0 {
                 duration = knownDuration
-                if t.isFinite, t >= knownDuration - 0.3 {
+                if wantsPlay, t.isFinite, t >= knownDuration - 0.3 {
                     handleEnded()
                     return
                 }
@@ -286,7 +320,7 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         } else if let player {
             currentTime = player.currentTime
-        } else {
+        } else if wantsPlay {
             currentTime += 0.25
             if duration > 0, currentTime >= duration { handleEnded() }
         }
@@ -303,11 +337,11 @@ final class PlayerManager: NSObject, ObservableObject {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == false { self?.toggle() } }
+            Task { @MainActor in if self?.wantsPlay == false { self?.toggle() } }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == true { self?.toggle() } }
+            Task { @MainActor in if self?.wantsPlay == true { self?.toggle() } }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
