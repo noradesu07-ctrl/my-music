@@ -79,13 +79,36 @@ final class ImportPipeline: ObservableObject {
             async let lyricsTask = YouTubeMusicService.fetchLyrics(videoID: videoID)
             async let infoTask: YouTubeService.VideoInfo? =
                 known == nil ? (try? await YouTubeService.fetchInfo(videoID: videoID)) : nil
-            let downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
-                Task { @MainActor in self?.progress = p }
+            // QobuzにあればFLACを優先（失敗したらYouTube音源へ）
+            var qobuzDownload: (url: URL, qualityLabel: String)? = nil
+            if let known, QobuzService.shared.isActive,
+               let matched = await QobuzService.shared.match(
+                   title: known.title, artist: known.artist,
+                   album: known.album, duration: known.duration) {
+                if let flac = try? await QobuzService.shared.downloadFLAC(
+                    trackID: matched.id, progress: { [weak self] p in
+                        Task { @MainActor in self?.progress = p }
+                    }) {
+                    qobuzDownload = (url: flac.url, qualityLabel: flac.label)
+                }
+                if qobuzDownload != nil {
+                    importQualityLabel = "Qobuz " + (qobuzDownload?.qualityLabel ?? "FLAC")
+                }
+            }
+            let downloaded: (url: URL, qualityLabel: String)
+            if let qobuzDownload {
+                downloaded = qobuzDownload
+            } else {
+                downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
+                    Task { @MainActor in self?.progress = p }
+                }
             }
             let details = await detailsTask
             let ytmLyrics = await lyricsTask
             let fileURL = downloaded.url
-            importQualityLabel = downloaded.qualityLabel
+            if qobuzDownload == nil {
+                importQualityLabel = downloaded.qualityLabel
+            }
             // タグはYouTube Music公式をそのまま使う（既知曲 > 公式詳細 > 推測）
             var title = known?.title ?? details?.title ?? ""
             var artist = known?.artist ?? details?.artist ?? ""
@@ -104,13 +127,47 @@ final class ImportPipeline: ObservableObject {
                           artworkURL: details?.artworkURL
                               ?? known?.artworkURLString.flatMap(URL.init(string:)),
                           videoID: videoID,
-                          usePresetTags: known != nil || details != nil)
+                          usePresetTags: known != nil || details != nil,
+                          skipAutoTrim: qobuzDownload != nil)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
         } catch {
             step = .idle
             errorMessage = "取り込みに失敗しました：\(error.localizedDescription)"
+        }
+    }
+
+    /// Qobuz単独曲の取り込み（検索のQobuzセクションから）
+    func startQobuz(_ qTrack: QobuzService.QTrack) async {
+        errorMessage = nil
+        ImportNotifications.requestPermission()
+        step = .downloading
+        progress = 0
+        do {
+            async let lyricsTask = LyricsService.fetch(
+                title: qTrack.title, artist: qTrack.artist,
+                album: qTrack.album, duration: qTrack.duration) { _ in }
+            let downloaded = try await QobuzService.shared.downloadFLAC(
+                trackID: qTrack.id) { [weak self] p in
+                Task { @MainActor in self?.progress = p }
+            }
+            importQualityLabel = "Qobuz " + downloaded.label
+            let lyrics = await lyricsTask
+            let preset: (synced: [LyricLine], plain: String, source: String)? =
+                lyrics.isEmpty ? nil : (lyrics.synced, lyrics.plain, lyrics.source)
+            await prepare(fileURL: downloaded.url, title: qTrack.title,
+                          artist: qTrack.artist, album: qTrack.album,
+                          sourceURL: "https://open.qobuz.com/track/\(qTrack.id)",
+                          presetLyrics: preset,
+                          artworkURL: qTrack.artworkURL,
+                          usePresetTags: true, skipAutoTrim: true)
+            if let pending = pendingTrack {
+                ImportNotifications.notifyDownloadReady(title: pending.title)
+            }
+        } catch {
+            step = .idle
+            errorMessage = "Qobuz取り込みに失敗しました：\(error.localizedDescription)"
         }
     }
 
@@ -243,7 +300,7 @@ final class ImportPipeline: ObservableObject {
                          sourceURL: String?,
                          presetLyrics: (synced: [LyricLine], plain: String, source: String)? = nil,
                          year: Int? = nil, artworkURL: URL? = nil,
-                         videoID: String? = nil, usePresetTags: Bool = false) async {
+                         videoID: String? = nil, usePresetTags: Bool = false, skipAutoTrim: Bool = false) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -305,9 +362,18 @@ final class ImportPipeline: ObservableObject {
         let analysis = await analysisTask
         waveform = analysis.peaks
         analysisFrames = analysis.frames
-        applyAutoTrim(duration: track.duration,
-                      candidateDuration: candidateDuration,
-                      lyrics: track.lyrics)
+        if skipAutoTrim {
+            // Qobuz等の公式音源は寸劇が無いので切らない
+            trimStart = 0
+            trimEnd = track.duration
+            autoTrimStart = 0
+            autoLyricsShift = 0
+            autoTrimReason = "ロスレス音源のためトリミングなし"
+        } else {
+            applyAutoTrim(duration: track.duration,
+                          candidateDuration: candidateDuration,
+                          lyrics: track.lyrics)
+        }
 
         pendingTrack = track
         step = .done

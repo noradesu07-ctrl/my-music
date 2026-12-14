@@ -10,6 +10,7 @@ struct SearchView: View {
     @ObservedObject private var network = NetworkMonitor.shared
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var onlineSongs: [YouTubeMusicService.Song] = []
+    @State private var qobuzSongs: [QobuzService.QTrack] = []
     @State private var previewCandidates: [MetadataCandidate] = []
     @State private var searchingOnline = false
     @State private var onlineError: String? = nil
@@ -173,6 +174,46 @@ struct SearchView: View {
                     } label: { Label("ライブラリに追加（取り込み）", systemImage: "arrow.down.circle") }
                 }
             }
+            if network.isOnline && !qobuzSongs.isEmpty {
+                Text("Qobuzロスレス")
+                    .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                    .padding(.top, 8)
+                ForEach(qobuzSongs) { song in
+                    Button {
+                        saveRecent()
+                        player.play(song.track, in: qobuzSongs.map(\.track))
+                    } label: {
+                        HStack(spacing: 12) {
+                            if let url = song.artworkURL {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: { Theme.card }
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(song.title).foregroundStyle(.white).lineLimit(1)
+                                Text(song.album.isEmpty ? song.artist : "\(song.artist) ・ \(song.album)")
+                                    .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
+                            }
+                            Spacer()
+                            Text("FLAC")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Theme.green)
+                            Text(song.track.durationText)
+                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                        }
+                        .frame(minHeight: 56)
+                        .expandedHitArea(horizontal: 8, vertical: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            Task { await pipeline.startQobuz(song) }
+                        } label: { Label("ライブラリに追加（ロスレス取り込み）", systemImage: "arrow.down.circle") }
+                    }
+                }
+            }
             if network.isOnline && !previewCandidates.isEmpty {
                 Text("iTunes試聴（30秒）")
                     .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -214,7 +255,7 @@ struct SearchView: View {
     private func searchOnline() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else {
-            onlineSongs = []; previewCandidates = []; onlineError = nil
+            onlineSongs = []; previewCandidates = []; qobuzSongs = []; onlineError = nil
             return
         }
         try? await Task.sleep(nanoseconds: 250_000_000)
@@ -225,6 +266,9 @@ struct SearchView: View {
         // YouTube MusicとiTunes試聴を並行検索
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let previewTask = MetadataService.search(title: q, artist: "")
+        async let qobuzTask: [QobuzService.QTrack] = QobuzService.shared.isActive
+            ? ((try? await QobuzService.shared.search(query: q, limit: 8)) ?? [])
+            : []
         do {
             onlineSongs = try await songsTask
             for song in onlineSongs.prefix(5) {
@@ -234,6 +278,7 @@ struct SearchView: View {
             onlineSongs = []
             onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
         }
+        qobuzSongs = await qobuzTask
         previewCandidates = ((try? await previewTask) ?? [])
             .filter { $0.previewURL != nil }
         searchedQuery = q
@@ -338,6 +383,7 @@ struct LibraryView: View {
                     }
                     chips
                     compressionCard
+                    QobuzSettingsCard()
                     if chip == "プレイリスト" {
                         playlistList
                     } else {

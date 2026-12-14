@@ -82,6 +82,12 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 最高音質（Opus含む）を試し、AVPlayerが再生できない場合はAACへ自動切替する。
     private func startStream(_ track: Track) async {
         do {
+            // Qobuzロスレスを並行で探す。見つかればFLAC、駄目ならYTM（待ちは最大3秒）
+            let qobuzTask = Task { @MainActor in
+                await QobuzService.shared.resolveForPlayback(
+                    title: track.title, artist: track.artist, album: track.album,
+                    duration: track.duration, qobuzID: track.qobuzTrackID)
+            }
             let primary: YouTubeService.StreamChoice?
             let fallback: YouTubeService.StreamChoice?
             let directURL: URL?
@@ -94,14 +100,27 @@ final class PlayerManager: NSObject, ObservableObject {
                 primary = nil
                 fallback = nil
                 directURL = direct
+            } else if track.qobuzTrackID != nil {
+                primary = nil
+                fallback = nil
+                directURL = nil
             } else {
                 throw NSError(domain: "MyMusic", code: 4,
                               userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
-            streamQualityLabel = primary?.label ?? ""
-            playStreamItem(url: primary?.url ?? directURL!,
-                           userAgent: primary?.userAgent)
+            let qobuz = await Self.withTimeout(seconds: 3) { await qobuzTask.value }
+            guard !Task.isCancelled, current?.id == track.id else { return }
+            if let qobuz {
+                streamQualityLabel = qobuz.label
+                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 10)
+            } else if let url = primary?.url ?? directURL {
+                streamQualityLabel = primary?.label ?? ""
+                playStreamItem(url: url, userAgent: primary?.userAgent)
+            } else {
+                throw NSError(domain: "MyMusic", code: 5,
+                              userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした（認証を確認してね）"])
+            }
             if track.streamVideoID != nil { onPlay?(track) }
             syncPlaybackState()
             updateNowPlayingInfo()
@@ -116,7 +135,7 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func playStreamItem(url: URL, userAgent: String? = nil) -> AVPlayerItem {
+    private func playStreamItem(url: URL, userAgent: String? = nil, forwardBuffer: Double = 3) -> AVPlayerItem {
         if let streamEndObserver {
             NotificationCenter.default.removeObserver(streamEndObserver)
             self.streamEndObserver = nil
@@ -130,7 +149,7 @@ final class PlayerManager: NSObject, ObservableObject {
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         // 小さい先読みで即再生（大きいバッファ待ちを作らない）
-        item.preferredForwardBufferDuration = 3
+        item.preferredForwardBufferDuration = forwardBuffer
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let avPlayer = AVPlayer(playerItem: item)
         // trueだと十分溜まるまで待つ。false＋playImmediatelyで最速開始
@@ -170,6 +189,21 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let player {
             isPlaying = player.isPlaying
             isBuffering = false
+        }
+    }
+
+    /// 制限時間内に終わらなければnil（裏のタスクは走り続けるが結果は捨てる）
+    private static func withTimeout<T: Sendable>(seconds: Double,
+                                                  _ work: @escaping @Sendable () async -> T?) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await work() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
