@@ -260,7 +260,7 @@ final class QobuzService: ObservableObject {
         return order.compactMap { merged[$0] }
     }
 
-    static func romaji(_ string: String) -> String {
+    nonisolated static func romaji(_ string: String) -> String {
         let mutable = NSMutableString(string: string)
         CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
         CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
@@ -456,7 +456,7 @@ final class QobuzService: ObservableObject {
         return score
     }
 
-    static func normalize(_ string: String) -> String {
+    nonisolated static func normalize(_ string: String) -> String {
         var s = string.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
                                locale: Locale(identifier: "ja_JP"))
         // feat.以降を落とす

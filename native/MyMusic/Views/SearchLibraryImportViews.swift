@@ -325,7 +325,7 @@ struct LibraryView: View {
     @AppStorage("keepOriginalFile") private var keepOriginal = false
     @State private var compressing = false
     @State private var compressStatus = ""
-    @State private var backupURL: URL? = nil
+    @State private var backupFile: BackupFile? = nil
     @State private var showRestorePicker = false
     @State private var backupStatus = ""
     @AppStorage("lastLibraryBackupAt") private var lastBackupAt: Double = 0
@@ -412,7 +412,7 @@ struct LibraryView: View {
             }
             HStack(spacing: 12) {
                 Button {
-                    do { backupURL = try LibraryBackup.export(library: library) }
+                    do { backupFile = BackupFile(url: try LibraryBackup.export(library: library)) }
                     catch { backupStatus = "書き出しに失敗：\(error.localizedDescription)" }
                 } label: {
                     Text("書き出す").font(.system(size: 15, weight: .bold))
@@ -434,8 +434,8 @@ struct LibraryView: View {
         .padding(16)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .sheet(item: $backupURL) { url in
-            ShareSheet(items: [url])
+        .sheet(item: $backupFile) { file in
+            ShareSheet(items: [file.url])
         }
         .fileImporter(isPresented: $showRestorePicker,
                       allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
@@ -1030,7 +1030,7 @@ struct WaveformTrimView: View {
     }
 }
 
-extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
+struct BackupFile: Identifiable { let id = UUID(); let url: URL }
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
