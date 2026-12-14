@@ -121,7 +121,6 @@ final class PlayerManager: NSObject, ObservableObject {
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
                 playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1.5)
-                Task { await self.upgradeToQobuzIfReady(track: track, qobuzTask: qobuzTask) }
             } else {
                 throw NSError(domain: "MyMusic", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした：\(QobuzService.shared.lastError.isEmpty ? "応答なし/タイムアウト" : QobuzService.shared.lastError)"])
@@ -137,20 +136,6 @@ final class PlayerManager: NSObject, ObservableObject {
             wantsPlay = false
             streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
         }
-    }
-
-    /// YTMで鳴らし始めた後、FLACが早く用意できたら位置を保って切り替える
-    private func upgradeToQobuzIfReady(track: Track,
-                                       qobuzTask: Task<QobuzService.StreamInfo?, Never>) async {
-        guard let qobuz = await Self.withTimeout(seconds: 4) { await qobuzTask.value }
-        else { return }
-        guard current?.id == track.id, wantsPlay, currentTime < 5 else { return }
-        let position = currentTime
-        streamQualityLabel = qobuz.label
-        playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 3)
-        if position > 0.5 { seek(to: position) }
-        syncPlaybackState()
-        updateNowPlayingInfo()
     }
 
     @discardableResult
