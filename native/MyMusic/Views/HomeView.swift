@@ -28,6 +28,12 @@ struct HomeView: View {
                             .font(.system(size: 22, weight: .bold)).tracking(-0.3)
                             .foregroundStyle(.white)
                         Spacer()
+                        NavigationLink { SettingsView() } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
                     }
                     chips
                     if library.tracks.isEmpty {
@@ -80,7 +86,7 @@ struct HomeView: View {
                     .frame(height: 48)
                     .background(Color(red: 0.16, green: 0.16, blue: 0.16))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .expandedHitArea(horizontal: 2, vertical: 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
             }

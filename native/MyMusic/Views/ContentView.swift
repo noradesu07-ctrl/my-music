@@ -13,9 +13,13 @@ struct ContentView: View {
             Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
+        // tabViewBottomAccessoryはLiquid Glass側がタップを吸って
+        // 再生/停止ボタンが誤判定されるため、自前オーバーレイにする
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if let track = player.current {
                 MiniPlayerView(track: track) { showNowPlaying = true }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
             }
         }
         .sheet(isPresented: $showNowPlaying) {
@@ -32,12 +36,11 @@ struct MiniPlayerView: View {
     @EnvironmentObject var player: PlayerManager
     let track: Track
     var onTap: () -> Void = {}
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @State private var dragOffset: CGFloat = 0
     @State private var didSwipe = false
 
-    private var compact: Bool { placement == .inline }
-    private var buttonWidth: CGFloat { compact ? 40 : 48 }
+    private var compact: Bool { false }
+    private var buttonWidth: CGFloat { 52 }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -72,7 +75,10 @@ struct MiniPlayerView: View {
             controlButton("forward.fill", size: 18) { player.next() }
         }
         .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: 52)
+        .frame(maxWidth: .infinity, minHeight: 58)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
         .overlay(alignment: .bottom) {
             GeometryReader { geo in
                 Rectangle()
@@ -89,7 +95,7 @@ struct MiniPlayerView: View {
             Image(systemName: icon)
                 .font(.system(size: size))
                 .foregroundStyle(.white)
-                .frame(width: buttonWidth, height: 52)
+                .frame(width: buttonWidth, height: 58)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

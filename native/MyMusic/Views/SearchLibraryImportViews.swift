@@ -16,6 +16,7 @@ struct SearchView: View {
     @State private var onlineError: String? = nil
     @State private var searchedQuery = ""
     @State private var showImportConfirm = false
+    @State private var searchCache: [String: [UnifiedSearch.Result]] = [:]
 
     private var recents: [String] {
         recentRaw.split(separator: "\n").map(String.init)
@@ -60,8 +61,7 @@ struct SearchView: View {
                                         Text(term).foregroundStyle(.white)
                                         Spacer()
                                     }
-                                    .frame(minHeight: 48)
-                                    .expandedHitArea(horizontal: 8, vertical: 4)
+                                    .fullRowHitArea(minHeight: 48)
                                 }
                             }
                         }
@@ -168,8 +168,7 @@ struct SearchView: View {
                         Text(result.track.durationText)
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     }
-                    .frame(minHeight: 56)
-                    .expandedHitArea(horizontal: 8, vertical: 4)
+                    .fullRowHitArea(minHeight: 56)
                     .opacity(network.isOnline ? 1 : 0.4)
                 }
                 .buttonStyle(.plain)
@@ -210,8 +209,7 @@ struct SearchView: View {
                             Spacer()
                             Image(systemName: "play.circle").foregroundStyle(Theme.sub)
                         }
-                        .frame(minHeight: 56)
-                        .expandedHitArea(horizontal: 8, vertical: 4)
+                        .fullRowHitArea(minHeight: 56)
                     }
                     .buttonStyle(.plain)
                 }
@@ -225,12 +223,15 @@ struct SearchView: View {
             unified = []; previewCandidates = []; onlineError = nil
             return
         }
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        // キャッシュがあれば即表示（裏で更新は続ける）
+        if let cached = searchCache[q] { unified = cached; searchedQuery = q }
+        try? await Task.sleep(nanoseconds: 150_000_000)
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { return }
         searchingOnline = true
         onlineError = nil
-        // YouTube MusicとiTunes試聴を並行検索
+        // 全部並行開始。YTMが返った時点で即表示し、Qobuz/iTunesは後から合流
+        // （一番遅いソースを待たない）
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let previewTask = MetadataService.search(title: q, artist: "")
         async let qobuzTask: [QobuzService.QTrack] = QobuzService.shared.isActive
@@ -239,17 +240,30 @@ struct SearchView: View {
         var songs: [YouTubeMusicService.Song] = []
         do {
             songs = try await songsTask
-            for song in songs.prefix(5) {
-                YouTubeService.prefetch(videoID: song.videoID)
-            }
+            for song in songs.prefix(5) { YouTubeService.prefetch(videoID: song.videoID) }
         } catch {
-            onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
+            if unified.isEmpty {
+                onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
+            }
+        }
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !songs.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [], itunes: [])
+            searchedQuery = q
         }
         let qobuz = await qobuzTask
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !qobuz.isEmpty || songs.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: [])
+            searchedQuery = q
+        }
         let previews = ((try? await previewTask) ?? []).filter { $0.previewURL != nil }
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         previewCandidates = previews
-        unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews)
-        if !unified.isEmpty { onlineError = nil }
+        if !previews.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews)
+        }
+        if !unified.isEmpty { onlineError = nil; searchCache[q] = unified }
         searchedQuery = q
         searchingOnline = false
     }
@@ -347,6 +361,12 @@ struct LibraryView: View {
                             .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                             .foregroundStyle(.white)
                         Spacer()
+                        NavigationLink { SettingsView() } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
                         Button { showNewPlaylist = true } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .semibold))
@@ -355,9 +375,6 @@ struct LibraryView: View {
                         }
                     }
                     chips
-                    compressionCard
-                    QobuzSettingsCard()
-                    backupCard
                     if chip == "プレイリスト" {
                         playlistList
                     } else {
@@ -398,58 +415,6 @@ struct LibraryView: View {
         }
     }
 
-    private var backupCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("バックアップ")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-            Text(lastBackupAt > 0
-                 ? "前回：\(Date(timeIntervalSince1970: lastBackupAt).formatted(date: .abbreviated, time: .shortened))。アップデートで消えても、書き出したzipから戻せるよ"
-                 : "アップデートで曲が消えても戻せるよう、たまにzipで書き出してファイルに保存してね")
-                .font(.system(size: 13)).foregroundStyle(Theme.sub)
-            if lastBackupAt == 0 || Date().timeIntervalSince1970 - lastBackupAt > 7 * 24 * 3600 {
-                Text("そろそろバックアップしとくと安心だよ")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.green)
-            }
-            HStack(spacing: 12) {
-                Button {
-                    do { backupFile = BackupFile(url: try LibraryBackup.export(library: library)) }
-                    catch { backupStatus = "書き出しに失敗：\(error.localizedDescription)" }
-                } label: {
-                    Text("書き出す").font(.system(size: 15, weight: .bold))
-                        .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(Theme.green).foregroundStyle(.black)
-                        .clipShape(Capsule())
-                }
-                Button { showRestorePicker = true } label: {
-                    Text("復元する").font(.system(size: 15, weight: .bold))
-                        .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(Color.white.opacity(0.12)).foregroundStyle(.white)
-                        .clipShape(Capsule())
-                }
-            }
-            if !backupStatus.isEmpty {
-                Text(backupStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
-            }
-        }
-        .padding(16)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .sheet(item: $backupFile) { file in
-            ShareSheet(items: [file.url])
-        }
-        .fileImporter(isPresented: $showRestorePicker,
-                      allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                do {
-                    let count = try LibraryBackup.restore(from: url, library: library)
-                    backupStatus = "\(count)曲を復元したよ"
-                } catch {
-                    backupStatus = "復元に失敗：\(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -461,70 +426,6 @@ struct LibraryView: View {
         .padding(.vertical, 8)
     }
 
-
-    private var totalSizeText: String {
-        let total = library.tracks.reduce(Int64(0)) { sum, track in
-            guard let name = track.fileName else { return sum }
-            return sum + AudioCompressor.fileSize(
-                library.documentsURL.appendingPathComponent(name))
-        }
-        return AudioCompressor.formatSize(total)
-    }
-
-    private var compressionCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("軽量化（AAC 256kbps）")
-                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                Spacer()
-                Text("合計 \(totalSizeText)")
-                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
-            }
-            Toggle("取り込み時に自動で軽くする", isOn: $compressOnImport)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
-            Toggle("元ファイルを保持する", isOn: $keepOriginal)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
-            Button {
-                Task { await compressAll() }
-            } label: {
-                HStack {
-                    if compressing { ProgressView().tint(.black) }
-                    Text(compressing ? "軽量化中…" : "既存曲を一括軽量化")
-                        .font(.system(size: 15, weight: .bold))
-                }
-                .frame(maxWidth: .infinity).frame(height: 44)
-                .background(Theme.green).foregroundStyle(.black)
-                .clipShape(Capsule())
-            }
-            .disabled(compressing || library.tracks.isEmpty)
-            if !compressStatus.isEmpty {
-                Text(compressStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
-            }
-        }
-        .padding(16)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func compressAll() async {
-        compressing = true
-        var done = 0, skipped = 0
-        var beforeTotal: Int64 = 0, afterTotal: Int64 = 0
-        for track in library.tracks {
-            compressStatus = "軽量化中… \(track.title)"
-            do {
-                if let result = try await AudioCompressor.compressTrack(track, library: library) {
-                    done += 1
-                    beforeTotal += result.before
-                    afterTotal += result.after
-                } else { skipped += 1 }
-            } catch { skipped += 1 }
-        }
-        compressStatus = done > 0
-            ? "\(done)曲を軽量化：\(AudioCompressor.formatSize(beforeTotal)) → \(AudioCompressor.formatSize(afterTotal))（\(skipped)曲は変換不要）"
-            : "変換が必要な曲はありませんでした"
-        compressing = false
-    }
 
     private var playlistList: some View {
         VStack(spacing: 4) {
@@ -1038,4 +939,152 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 設定
+struct SettingsView: View {
+    @EnvironmentObject var library: LibraryStore
+    @AppStorage("compressOnImport") private var compressOnImport = true
+    @AppStorage("keepOriginalFile") private var keepOriginal = false
+    @State private var compressing = false
+    @State private var compressStatus = ""
+    @State private var backupFile: BackupFile? = nil
+    @State private var showRestorePicker = false
+    @State private var backupStatus = ""
+    @AppStorage("lastLibraryBackupAt") private var lastBackupAt: Double = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                compressionCard
+                QobuzSettingsCard()
+                backupCard
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .background(ScreenBackground())
+        .navigationTitle("設定")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var totalSizeText: String {
+        let total = library.tracks.reduce(Int64(0)) { sum, track in
+            guard let name = track.fileName else { return sum }
+            return sum + AudioCompressor.fileSize(
+                library.documentsURL.appendingPathComponent(name))
+        }
+        return AudioCompressor.formatSize(total)
+    }
+
+
+    private var compressionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("軽量化（AAC 256kbps）")
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                Spacer()
+                Text("合計 \(totalSizeText)")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+            Toggle("取り込み時に自動で軽くする", isOn: $compressOnImport)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
+            Toggle("元ファイルを保持する", isOn: $keepOriginal)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
+            Button {
+                Task { await compressAll() }
+            } label: {
+                HStack {
+                    if compressing { ProgressView().tint(.black) }
+                    Text(compressing ? "軽量化中…" : "既存曲を一括軽量化")
+                        .font(.system(size: 15, weight: .bold))
+                }
+                .frame(maxWidth: .infinity).frame(height: 44)
+                .background(Theme.green).foregroundStyle(.black)
+                .clipShape(Capsule())
+            }
+            .disabled(compressing || library.tracks.isEmpty)
+            if !compressStatus.isEmpty {
+                Text(compressStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+
+    private func compressAll() async {
+        compressing = true
+        var done = 0, skipped = 0
+        var beforeTotal: Int64 = 0, afterTotal: Int64 = 0
+        for track in library.tracks {
+            compressStatus = "軽量化中… \(track.title)"
+            do {
+                if let result = try await AudioCompressor.compressTrack(track, library: library) {
+                    done += 1
+                    beforeTotal += result.before
+                    afterTotal += result.after
+                } else { skipped += 1 }
+            } catch { skipped += 1 }
+        }
+        compressStatus = done > 0
+            ? "\(done)曲を軽量化：\(AudioCompressor.formatSize(beforeTotal)) → \(AudioCompressor.formatSize(afterTotal))（\(skipped)曲は変換不要）"
+            : "変換が必要な曲はありませんでした"
+        compressing = false
+    }
+
+
+    private var backupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("バックアップ")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Text(lastBackupAt > 0
+                 ? "前回：\(Date(timeIntervalSince1970: lastBackupAt).formatted(date: .abbreviated, time: .shortened))。アップデートで消えても、書き出したzipから戻せるよ"
+                 : "アップデートで曲が消えても戻せるよう、たまにzipで書き出してファイルに保存してね")
+                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            if lastBackupAt == 0 || Date().timeIntervalSince1970 - lastBackupAt > 7 * 24 * 3600 {
+                Text("そろそろバックアップしとくと安心だよ")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.green)
+            }
+            HStack(spacing: 12) {
+                Button {
+                    do { backupFile = BackupFile(url: try LibraryBackup.export(library: library)) }
+                    catch { backupStatus = "書き出しに失敗：\(error.localizedDescription)" }
+                } label: {
+                    Text("書き出す").font(.system(size: 15, weight: .bold))
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Theme.green).foregroundStyle(.black)
+                        .clipShape(Capsule())
+                }
+                Button { showRestorePicker = true } label: {
+                    Text("復元する").font(.system(size: 15, weight: .bold))
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Color.white.opacity(0.12)).foregroundStyle(.white)
+                        .clipShape(Capsule())
+                }
+            }
+            if !backupStatus.isEmpty {
+                Text(backupStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .sheet(item: $backupFile) { file in
+            ShareSheet(items: [file.url])
+        }
+        .fileImporter(isPresented: $showRestorePicker,
+                      allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                do {
+                    let count = try LibraryBackup.restore(from: url, library: library)
+                    backupStatus = "\(count)曲を復元したよ"
+                } catch {
+                    backupStatus = "復元に失敗：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
 }

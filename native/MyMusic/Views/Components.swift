@@ -19,14 +19,19 @@ struct ScreenBackground: View {
 }
 
 extension View {
-    /// 見た目・レイアウトを変えずにタップ当たり判定だけ広げる
+    /// 当たり判定をこのビューの矩形全体にする。
+    /// 以前の「padding→contentShape→負padding」方式はScrollView/Button内で
+    /// 判定が文字部分だけに縮むことがあったため、素直に全面contentShapeにする。
     func expandedHitArea(_ inset: CGFloat = 8) -> some View {
-        padding(inset).contentShape(Rectangle()).padding(-inset)
+        contentShape(Rectangle())
     }
     func expandedHitArea(horizontal: CGFloat, vertical: CGFloat) -> some View {
-        padding(.horizontal, horizontal).padding(.vertical, vertical)
+        contentShape(Rectangle())
+    }
+    /// 行全体（横幅いっぱい・最低高さ）をタップ可能にする
+    func fullRowHitArea(minHeight: CGFloat = 58) -> some View {
+        frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
             .contentShape(Rectangle())
-            .padding(.horizontal, -horizontal).padding(.vertical, -vertical)
     }
 }
 
@@ -127,8 +132,7 @@ struct TrackRow: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.sub)
         }
-        .frame(minHeight: 58)
-        .expandedHitArea(horizontal: 8, vertical: 4)
+        .fullRowHitArea(minHeight: 58)
     }
 }
 
