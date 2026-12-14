@@ -404,9 +404,9 @@ struct LibraryView: View {
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
             }
             Toggle("取り込み時に自動で軽くする", isOn: $compressOnImport)
-                .font(.system(size: 14)).foregroundStyle(.white)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green)
             Toggle("元ファイルを保持する", isOn: $keepOriginal)
-                .font(.system(size: 14)).foregroundStyle(.white)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green)
             Button {
                 Task { await compressAll() }
             } label: {

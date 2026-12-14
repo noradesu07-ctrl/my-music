@@ -287,8 +287,8 @@ final class PlayerManager: NSObject, ObservableObject {
         }
     }
 
-    func previous() {
-        if currentTime > 3 { seek(to: 0); return }
+    func previous(forceTrack: Bool = false) {
+        if !forceTrack, currentTime > 3 { seek(to: 0); return }
         guard let current, let i = queue.firstIndex(of: current), i > 0 else { seek(to: 0); return }
         start(queue[i - 1])
     }

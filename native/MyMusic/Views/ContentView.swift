@@ -33,11 +33,15 @@ struct MiniPlayerView: View {
     let track: Track
     var onTap: () -> Void = {}
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @State private var dragOffset: CGFloat = 0
+    @State private var didSwipe = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 2) {
             // ジャケット＋タイトル＋余白の全域がタップ可能（ボタン以外）
-            Button(action: onTap) {
+            Button(action: {
+                if didSwipe { didSwipe = false } else { onTap() }
+            }) {
                 HStack(spacing: 10) {
                     JacketView(track: track, size: 38, radius: 7)
                     VStack(alignment: .leading, spacing: 1) {
@@ -58,11 +62,21 @@ struct MiniPlayerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if placement == .expanded {
+                Button { player.previous(forceTrack: true) } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             Button { player.toggle() } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 20))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -71,13 +85,14 @@ struct MiniPlayerView: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)
+        .offset(x: dragOffset)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
@@ -89,14 +104,32 @@ struct MiniPlayerView: View {
             .frame(height: 1.5)
             .allowsHitTesting(false)
         }
-        // 横スワイプで曲送り（タップと競合しないよう同時認識＋距離しきい値）
+        // 横スワイプで曲送り：左=次、右=前。指に追従させ、タップ誤発火を抑止
         .simultaneousGesture(
-            DragGesture(minimumDistance: 40)
+            DragGesture(minimumDistance: 15)
+                .onChanged { value in
+                    let dx = value.translation.width
+                    guard abs(dx) > abs(value.translation.height) else { return }
+                    if abs(dx) > 30 { didSwipe = true }
+                    dragOffset = max(-70, min(70, dx * 0.55))
+                }
                 .onEnded { value in
-                    if value.translation.width < -60 {
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        dragOffset = 0
+                    }
+                    guard abs(dx) > abs(value.translation.height) else { return }
+                    if dx < -45 || predicted < -110 {
+                        didSwipe = true
                         player.next()
-                    } else if value.translation.width > 60 {
-                        player.previous()
+                    } else if dx > 45 || predicted > 110 {
+                        didSwipe = true
+                        player.previous(forceTrack: true)
+                    }
+                    // ボタンのタップ判定が後から来ても開かないよう少し保持
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        didSwipe = false
                     }
                 }
         )
