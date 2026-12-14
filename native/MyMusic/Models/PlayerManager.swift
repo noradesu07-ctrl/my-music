@@ -121,7 +121,7 @@ final class PlayerManager: NSObject, ObservableObject {
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
                 playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1.5)
-                Task { await upgradeToQobuzIfReady(track: track, qobuzTask: qobuzTask) }
+                Task { await self.upgradeToQobuzIfReady(track: track, qobuzTask: qobuzTask) }
             } else {
                 throw NSError(domain: "MyMusic", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした：\(QobuzService.shared.lastError.isEmpty ? "応答なし/タイムアウト" : QobuzService.shared.lastError)"])

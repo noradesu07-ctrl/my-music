@@ -216,24 +216,6 @@ struct SearchView: View {
         }
     }
 
-    /// 検索結果の到着を待たずに段階表示するための受け箱
-    private final class SearchBox: @unchecked Sendable {
-        private let lock = NSLock()
-        var apple: [MetadataCandidate]? = nil
-        var songs: [YouTubeMusicService.Song]? = nil
-        var qobuz: [QobuzService.QTrack]? = nil
-        var songsFailed = false
-        func setApple(_ v: [MetadataCandidate]) { lock.lock(); apple = v; lock.unlock() }
-        func setSongs(_ v: [YouTubeMusicService.Song]?, failed: Bool) {
-            lock.lock(); songs = v; songsFailed = failed; lock.unlock()
-        }
-        func setQobuz(_ v: [QobuzService.QTrack]) { lock.lock(); qobuz = v; lock.unlock() }
-        func snapshot() -> ([MetadataCandidate]?, [YouTubeMusicService.Song]?, [QobuzService.QTrack]?, Bool) {
-            lock.lock(); defer { lock.unlock() }
-            return (apple, songs, qobuz, songsFailed)
-        }
-    }
-
     private func searchOnline() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else {
@@ -252,72 +234,67 @@ struct SearchView: View {
         guard network.isOnline else { searchingOnline = false; return }
         onlineError = nil
         let started = Date()
-        // Apple/YTM/Qobuzを並行取得し、返ってきたものから即表示する。
-        // 以前は一番遅いソースが返るまで何も出なかった。
-        let box = SearchBox()
-        let t1 = Task.detached { box.setApple((try? await MetadataService.search(title: q, artist: "")) ?? []) }
-        let t2 = Task.detached {
-            do { box.setSongs(try await YouTubeMusicService.searchSongs(query: q), failed: false) }
-            catch { box.setSongs([], failed: true) }
-        }
-        let t3 = Task.detached { box.setQobuz(await Self.fetchQobuz(query: q)) }
-        defer { t1.cancel(); t2.cancel(); t3.cancel() }
+        // Apple/YTM/Qobuzを並行取得し、返ってきた順に段階表示する。
+        // 以前は一番遅いソース（補完検索含む）が返るまで何も出なかった。
+        async let appleTask = MetadataService.search(title: q, artist: "")
+        async let songsTask = YouTubeMusicService.searchSongs(query: q)
+        let qobuzTask = Task { await Self.fetchQobuz(query: q) }
         let artists = Set(library.tracks.map(\.artist))
-        var shownApple = false, shownSongs = false, shownQobuz = false
-        var enrichStarted = false
-        while true {
-            if Task.isCancelled || q != query.trimmingCharacters(in: .whitespaces) { return }
-            let (apple, songs, qobuz, failed) = box.snapshot()
-            let isNew = (apple != nil && !shownApple) || (songs != nil && !shownSongs)
-                || (qobuz != nil && !shownQobuz)
-            if isNew {
-                shownApple = shownApple || apple != nil
-                shownSongs = shownSongs || songs != nil
-                shownQobuz = shownQobuz || qobuz != nil
-                // AppleがまだならYTM/Qobuzだけ先に出し、Apple到着で正しい順に差し替える
-                let merged = UnifiedSearch.merge(query: q, ytm: songs ?? [],
-                                                 qobuz: qobuz ?? [], itunes: apple ?? [],
-                                                 libraryArtists: artists)
-                if !merged.isEmpty {
-                    unified = merged; searchedQuery = q; onlineError = nil
-                    prefetchTop(merged)
-                    print("[MyMusic] search \(q) first results \(Int(Date().timeIntervalSince(started) * 1000))ms")
-                }
-                if let apple { previewCandidates = apple.filter { $0.previewURL != nil } }
-                // 補完検索はApple+YTMが揃った時点で裏で開始（表示は待たない）
-                if !enrichStarted, let apple, let songs {
-                    enrichStarted = true
-                    Task { @MainActor in await self.enrichInBackground(query: q, apple: apple, songs: songs,
-                                                    box: box, artists: artists) }
-                }
+        func show(apple: [MetadataCandidate], songs: [YouTubeMusicService.Song],
+                  qobuz: [QobuzService.QTrack]) {
+            let merged = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
+                                             itunes: apple, libraryArtists: artists)
+            if !merged.isEmpty {
+                unified = merged; searchedQuery = q; onlineError = nil
+                prefetchTop(merged)
             }
-            if apple != nil && songs != nil && qobuz != nil {
-                if failed && unified.isEmpty {
-                    onlineError = "検索に失敗しました（通信環境を確認してね）"
-                }
-                if !unified.isEmpty { searchCache[q] = unified }
-                searchedQuery = q
-                searchingOnline = false
-                print("[MyMusic] search \(q) done \(Int(Date().timeIntervalSince(started) * 1000))ms")
-                return
-            }
-            try? await Task.sleep(nanoseconds: 40_000_000)
         }
+        // 1) Appleが返った時点でまず表示（順位はAppleが正）
+        let apple = (try? await appleTask) ?? []
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !apple.isEmpty {
+            show(apple: apple, songs: [], qobuz: [])
+            previewCandidates = apple.filter { $0.previewURL != nil }
+            print("[MyMusic] search \(q) apple \(Int(Date().timeIntervalSince(started) * 1000))ms")
+        }
+        // 2) YTMが返ったら音源を紐付けて更新
+        var songs: [YouTubeMusicService.Song] = []
+        var songsFailed = false
+        do { songs = try await songsTask } catch { songsFailed = true }
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        show(apple: apple, songs: songs, qobuz: [])
+        // 補完検索は裏で（表示・スピナーは待たない）
+        Task { @MainActor in
+            await self.enrichInBackground(query: q, apple: apple, songs: songs,
+                                          qobuzTask: qobuzTask, artists: artists)
+        }
+        // 3) Qobuzが返ったらFLACバッジを付けて更新
+        let qobuz = await qobuzTask.value
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !qobuz.isEmpty { show(apple: apple, songs: songs, qobuz: qobuz) }
+        if songsFailed && unified.isEmpty {
+            onlineError = "検索に失敗しました（通信環境を確認してね）"
+        }
+        if !unified.isEmpty { searchCache[q] = unified }
+        searchedQuery = q
+        searchingOnline = false
+        print("[MyMusic] search \(q) done \(Int(Date().timeIntervalSince(started) * 1000))ms")
     }
 
     /// Apple上位で音源が無い曲の補完。終わったらバッジだけ静かに更新する
     private func enrichInBackground(query q: String, apple: [MetadataCandidate],
                                     songs: [YouTubeMusicService.Song],
-                                    box: SearchBox, artists: Set<String>) async {
+                                    qobuzTask: Task<[QobuzService.QTrack], Never>,
+                                    artists: Set<String>) async {
+        let qobuz = await qobuzTask.value
         let extra = await UnifiedSearch.enrichMissing(
-            itunes: apple, ytm: songs, qobuz: box.snapshot().2 ?? [],
+            itunes: apple, ytm: songs, qobuz: qobuz,
             qobuzActive: QobuzService.shared.isActive)
         guard q == query.trimmingCharacters(in: .whitespaces),
               !extra.ytm.isEmpty || !extra.qobuz.isEmpty else { return }
-        let (_, _, qobuzNow, _) = box.snapshot()
         var allSongs = songs
         allSongs += extra.ytm.filter { e in !allSongs.contains { $0.videoID == e.videoID } }
-        var allQobuz = qobuzNow ?? []
+        var allQobuz = qobuz
         allQobuz += extra.qobuz.filter { e in !allQobuz.contains { $0.id == e.id } }
         unified = UnifiedSearch.merge(query: q, ytm: allSongs, qobuz: allQobuz,
                                       itunes: apple, libraryArtists: artists)
