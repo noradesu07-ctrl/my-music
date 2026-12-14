@@ -49,6 +49,7 @@ final class QobuzService: ObservableObject {
     @Published private(set) var verified = false
     @Published private(set) var expiresAt: Date? = nil
     @Published var statusText = ""
+    @Published private(set) var lastError = ""
 
     var isActive: Bool { enabled && verified }
 
@@ -65,7 +66,7 @@ final class QobuzService: ObservableObject {
 
     private static let base = "https://api.zarz.moe/v2"
     private static let appVersion = "qobuz-web@1.2.21"
-    private static let userAgent = "Mornye/1.2.21"
+    private static let userAgent = "Mornye/5.4.0"
     private static let callback = "mornye://session-grant"
 
     private init() {
@@ -213,7 +214,7 @@ final class QobuzService: ObservableObject {
             statusText = "認証が切れました。もう一度認証してね"
             throw QError.notVerified
         }
-        throw QError.http(code, object["error"] as? String ?? path)
+        throw QError.http(code, "\(path) \(object["code"] as? String ?? "") \(object["error"] as? String ?? "") \(object["origin"] as? String ?? "")")
     }
 
     private func refreshIfDue() async {
@@ -304,13 +305,22 @@ final class QobuzService: ObservableObject {
                 ?? (ticketObject["ticket"] as? String), !ticket.isEmpty else {
             throw QError.http(0, "チケットが返りませんでした")
         }
-        let payload = try await signedRequest(method: "POST", path: "/dl/qbz", payload: [
-            "quality": "hi-res-max",
-            "upload_to_r2": false,
-            "id": trackID,
-            "type": "track",
-            "url": trackURL,
-        ], extraHeaders: ["X-Zarz-Ticket": ticket])
+        var payload: [String: Any] = [:]
+        var lastFailure: Error = QError.notFound
+        for (index, quality) in ["hi-res-max", "hi-res", "lossless", "cd"].enumerated() {
+            do {
+                let useTicket = index == 0 ? ticket : try await freshTicket(trackURL: trackURL)
+                payload = try await signedRequest(method: "POST", path: "/dl/qbz", payload: [
+                    "quality": quality,
+                    "upload_to_r2": false,
+                    "id": trackID,
+                    "type": "track",
+                    "url": trackURL,
+                ], extraHeaders: ["X-Zarz-Ticket": useTicket])
+                break
+            } catch { lastFailure = error; if index == 3 { throw error } }
+        }
+        _ = lastFailure
         let nested = payload["data"] as? [String: Any]
         var urlString: String? = nil
         for object in [payload, nested].compactMap({ $0 }) {
@@ -335,6 +345,16 @@ final class QobuzService: ObservableObject {
         return info
     }
 
+    private func freshTicket(trackURL: String) async throws -> String {
+        let object = try await signedRequest(method: "POST", path: "/tickets", payload: [
+            "capability": "download_ticket", "provider": "qbz",
+            "resource_hash": Self.sha256Hex("qbz:track:\(trackURL.lowercased())"),
+        ])
+        guard let ticket = (object["ticket_id"] as? String) ?? (object["ticket"] as? String),
+              !ticket.isEmpty else { throw QError.http(0, "チケットが返りませんでした") }
+        return ticket
+    }
+
     /// 再生用：マッチ→ストリームをまとめて。失敗はnil（YTMへフォールバック）。
     func resolveForPlayback(title: String, artist: String, album: String,
                             duration: Double, qobuzID: String? = nil) async -> StreamInfo? {
@@ -353,6 +373,8 @@ final class QobuzService: ObservableObject {
             }
             return try await stream(trackID: matched.id)
         } catch {
+            lastError = error.localizedDescription
+            statusText = "Qobuz失敗：\(lastError)"
             return nil
         }
     }
