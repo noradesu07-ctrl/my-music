@@ -26,15 +26,14 @@ struct SearchView: View {
         return library.tracks.filter {
             $0.title.localizedCaseInsensitiveContains(query) ||
             $0.artist.localizedCaseInsensitiveContains(query) ||
-            $0.album.localizedCaseInsensitiveContains(query) ||
-            $0.plainLyrics.localizedCaseInsensitiveContains(query)
+            $0.album.localizedCaseInsensitiveContains(query)
         }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     Text("検索")
                         .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
@@ -142,7 +141,7 @@ struct SearchView: View {
                     player.play(result.track, in: unified.map(\.track))
                 } label: {
                     HStack(spacing: 12) {
-                        if let url = result.track.artworkURLString.flatMap(URL.init(string:)) {
+                        if let url = result.track.artworkURLString.map(smallArtworkURL).flatMap(URL.init(string:)) {
                             AsyncImage(url: url) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Theme.card }
@@ -223,57 +222,65 @@ struct SearchView: View {
             unified = []; previewCandidates = []; onlineError = nil
             return
         }
-        // キャッシュがあれば即表示（裏で更新は続ける）
         if let cached = searchCache[q] { unified = cached; searchedQuery = q }
-        try? await Task.sleep(nanoseconds: 150_000_000)
+        try? await Task.sleep(nanoseconds: 200_000_000)
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { return }
         searchingOnline = true
         onlineError = nil
-        // 全部並行開始。YTMが返った時点で即表示し、Qobuz/iTunesは後から合流
-        // （一番遅いソースを待たない）
+        // Apple(iTunes JP)を主軸に、YTM/Qobuzは並行取得して音源を紐付ける
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
-        let previewTask = Task { (try? await MetadataService.search(title: q, artist: "")) ?? [] }
-        async let qobuzTask: [QobuzService.QTrack] = QobuzService.shared.isActive
-            ? ((try? await QobuzService.shared.search(query: q, limit: 20)) ?? [])
-            : []
+        async let appleTask = MetadataService.search(title: q, artist: "")
+        let qobuzTask = Task { @MainActor () -> [QobuzService.QTrack] in
+            guard QobuzService.shared.isActive else { return [] }
+            return (try? await QobuzService.shared.search(query: q, limit: 20)) ?? []
+        }
+        let apple = (try? await appleTask) ?? []
         var songs: [YouTubeMusicService.Song] = []
         do {
             songs = try await songsTask
-            for song in songs.prefix(5) { YouTubeService.prefetch(videoID: song.videoID) }
+            for song in songs.prefix(3) { YouTubeService.prefetch(videoID: song.videoID) }
         } catch {
-            if unified.isEmpty {
-                onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
+            if unified.isEmpty && apple.isEmpty {
+                onlineError = "検索に失敗しました（通信環境を確認してね）"
             }
         }
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        // iTunes日本ストア順位を最初から効かせるため最大0.9秒だけ待つ
-        let earlyPreviews = await withTaskGroup(of: [MetadataCandidate]?.self) { group in
-            group.addTask { await previewTask.value }
-            group.addTask { try? await Task.sleep(nanoseconds: 900_000_000); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? []
-        }
-        if !songs.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [], itunes: earlyPreviews, libraryArtists: Set(library.tracks.map(\.artist)))
+        let artists = Set(library.tracks.map(\.artist))
+        if !apple.isEmpty || !songs.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [],
+                                          itunes: apple, libraryArtists: artists)
             searchedQuery = q
         }
-        let qobuz = await qobuzTask
+        // Apple上位で音源が無い曲を個別検索で補う（Qobuz取得と並行）
+        async let enrichTask = UnifiedSearch.enrichMissing(
+            itunes: apple, ytm: songs, qobuz: [],
+            qobuzActive: QobuzService.shared.isActive)
+        var qobuz = await qobuzTask.value
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        if !qobuz.isEmpty || songs.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: earlyPreviews, libraryArtists: Set(library.tracks.map(\.artist)))
-            searchedQuery = q
+        if !qobuz.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
+                                          itunes: apple, libraryArtists: artists)
         }
-        let previews = (await previewTask.value).filter { $0.previewURL != nil }
+        let extra = await enrichTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        previewCandidates = previews
-        if !previews.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews, libraryArtists: Set(library.tracks.map(\.artist)))
+        if !extra.ytm.isEmpty || !extra.qobuz.isEmpty {
+            songs += extra.ytm.filter { e in !songs.contains { $0.videoID == e.videoID } }
+            qobuz += extra.qobuz.filter { e in !qobuz.contains { $0.id == e.id } }
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
+                                          itunes: apple, libraryArtists: artists)
         }
+        previewCandidates = apple.filter { $0.previewURL != nil }
         if !unified.isEmpty { onlineError = nil; searchCache[q] = unified }
         searchedQuery = q
         searchingOnline = false
+    }
+
+    /// 一覧用に小さいジャケットURLへ（1080px/600pxを48pt表示に使わない）
+    private func smallArtworkURL(_ string: String) -> String {
+        string
+            .replacingOccurrences(of: "=w1080-h1080", with: "=w144-h144")
+            .replacingOccurrences(of: "600x600", with: "200x200")
     }
 
     private func saveRecent() {
@@ -363,7 +370,7 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("ライブラリ")
                             .font(.system(size: 24, weight: .bold)).tracking(-0.3)

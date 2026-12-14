@@ -73,27 +73,16 @@ struct JacketView: View {
     var radius: CGFloat = 4
     var body: some View {
         Group {
-            if let image = library.artworkImage(for: track) {
+            if let image = library.artworkImage(for: track, maxPixel: Int(size * 3)) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 ZStack {
-                    MeshGradient(width: 3, height: 3, points: [
-                        [0, 0], [0.5, 0], [1, 0],
-                        [0, 0.5], [0.5, 0.5], [1, 0.5],
-                        [0, 1], [0.5, 1], [1, 1]
-                    ], colors: [
-                        Color(hue: track.hue, saturation: 0.45, brightness: 0.55),
-                        Color(hue: track.hue + 0.06, saturation: 0.5, brightness: 0.42),
-                        Color(hue: track.hue - 0.05, saturation: 0.4, brightness: 0.3),
-                        Color(hue: track.hue + 0.03, saturation: 0.55, brightness: 0.48),
-                        Color(hue: track.hue, saturation: 0.38, brightness: 0.62),
-                        Color(hue: track.hue - 0.08, saturation: 0.45, brightness: 0.34),
-                        Color(hue: track.hue - 0.03, saturation: 0.42, brightness: 0.26),
-                        Color(hue: track.hue + 0.05, saturation: 0.48, brightness: 0.38),
-                        Color(hue: track.hue, saturation: 0.35, brightness: 0.2)
-                    ])
+                    LinearGradient(colors: [
+                        Color(hue: track.hue, saturation: 0.45, brightness: 0.5),
+                        Color(hue: track.hue + 0.05, saturation: 0.5, brightness: 0.28),
+                    ], startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: "music.note")
                         .font(.system(size: size * 0.3, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))
@@ -141,7 +130,6 @@ struct ShelfCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             JacketView(track: track, size: 148, radius: 10)
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
             Text(track.title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)

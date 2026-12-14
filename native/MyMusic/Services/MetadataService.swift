@@ -21,6 +21,8 @@ return String(format: "%d:%02d", s / 60, s % 60)
 }
 
 enum MetadataService {
+private static let cacheLock = NSLock()
+private static var cache: [String: [MetadataCandidate]] = [:]
 private struct Response: Decodable {
 struct Item: Decodable {
 let trackId: Int?
@@ -39,17 +41,20 @@ let results: [Item]
 
 static func search(title: String, artist: String) async throws -> [MetadataCandidate] {
 let term = "\(artist) \(title)".trimmingCharacters(in: .whitespaces)
+cacheLock.lock(); let hit = cache[term]; cacheLock.unlock()
+if let hit { return hit }
 var comps = URLComponents(string: "https://itunes.apple.com/search")!
 comps.queryItems = [
 URLQueryItem(name: "term", value: term),
 URLQueryItem(name: "media", value: "music"),
 URLQueryItem(name: "entity", value: "song"),
 URLQueryItem(name: "country", value: "JP"),
-URLQueryItem(name: "limit", value: "20"),
+URLQueryItem(name: "limit", value: "25"),
+URLQueryItem(name: "lang", value: "ja_jp"),
 ]
 let (data, _) = try await URLSession.shared.data(from: comps.url!)
 let decoded = try JSONDecoder().decode(Response.self, from: data)
-return decoded.results.compactMap { item -> MetadataCandidate? in
+let out = decoded.results.compactMap { item -> MetadataCandidate? in
 guard let id = item.trackId, let name = item.trackName else { return nil}
 let art = item.artworkUrl100.flatMap {
 URL(string: $0.replacingOccurrences(of: "100x100", with: "600x600"))
@@ -62,6 +67,8 @@ year: year, trackNumber: item.trackNumber,
 duration: Double(item.trackTimeMillis ?? 0) / 1000.0,
 artworkURL: art, previewURL: item.previewUrl.flatMap(URL.init(string:)))
 }
+cacheLock.lock(); if cache.count > 60 { cache.removeAll() }; cache[term] = out; cacheLock.unlock()
+return out
 }
 
 /// 候補をスコアリングして最良を返す（タイトル一致・アーティスト一致・長さ近さ）

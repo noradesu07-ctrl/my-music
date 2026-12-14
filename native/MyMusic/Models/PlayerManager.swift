@@ -329,7 +329,7 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
     }
@@ -355,7 +355,7 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let player {
             currentTime = player.currentTime
         } else if wantsPlay {
-            currentTime += 0.25
+            currentTime += 0.5
             if duration > 0, currentTime >= duration { handleEnded() }
         }
     }

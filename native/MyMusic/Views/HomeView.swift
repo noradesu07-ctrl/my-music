@@ -17,7 +17,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
                         ZStack {
                             Circle().fill(Theme.green).frame(width: 32, height: 32)
@@ -47,7 +47,7 @@ struct HomeView: View {
                         shelf(title: "お気に入り", tracks: library.favorites)
                     }
                     shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
-                    shelf(title: "あなたへのおすすめ", tracks: Array(library.tracks.shuffled()))
+                    shelf(title: "よく聴く曲", tracks: library.tracks.sorted { $0.playCount > $1.playCount })
                     }
                 }
                 .padding(.horizontal, 16)
@@ -99,8 +99,8 @@ struct HomeView: View {
                 .font(.system(size: 20, weight: .bold)).tracking(-0.3)
                 .foregroundStyle(.white)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(tracks) { track in
+                LazyHStack(spacing: 14) {
+                    ForEach(Array(tracks.prefix(12))) { track in
                         Button { player.play(track, in: library.tracks) } label: {
                             ShelfCard(track: track)
                         }

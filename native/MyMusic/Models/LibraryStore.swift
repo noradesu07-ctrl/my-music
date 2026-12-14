@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import UIKit
+import ImageIO
 
 @MainActor
 final class LibraryStore: ObservableObject {
@@ -130,17 +131,27 @@ final class LibraryStore: ObservableObject {
         let name = trackID.uuidString + ".jpg"
         let url = artworkDirectory.appendingPathComponent(name)
         guard (try? data.write(to: url)) != nil else { return nil }
-        artworkCache[name] = nil
+        artworkCache = artworkCache.filter { !$0.key.hasPrefix(name) }
         ArtworkColor.invalidate(trackID: trackID)
         return name
     }
 
-    func artworkImage(for track: Track) -> UIImage? {
+    /// 表示サイズに合わせて縮小デコード（原寸を毎行デコードしない）
+    func artworkImage(for track: Track, maxPixel: Int = 256) -> UIImage? {
         guard let name = track.artworkFileName else { return nil }
-        if let cached = artworkCache[name] { return cached }
-        guard let image = UIImage(contentsOfFile: artworkDirectory.appendingPathComponent(name).path)
-        else { return nil }
-        artworkCache[name] = image
+        let bucket = maxPixel <= 160 ? 160 : (maxPixel <= 512 ? 512 : 1024)
+        let key = "\(name)@\(bucket)"
+        if let cached = artworkCache[key] { return cached }
+        let url = artworkDirectory.appendingPathComponent(name)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: bucket,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cg)
+        if artworkCache.count > 120 { artworkCache.removeAll() }
+        artworkCache[key] = image
         return image
     }
 

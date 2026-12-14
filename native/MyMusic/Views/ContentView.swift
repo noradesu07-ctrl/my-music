@@ -76,9 +76,9 @@ struct MiniPlayerView: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 58)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.98), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
         .overlay(alignment: .bottom) {
             GeometryReader { geo in
                 Rectangle()

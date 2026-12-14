@@ -8,8 +8,8 @@ struct MyMusicApp: App {
 
     init() {
         // ジャケット画像キャッシュを大きく（再表示を即時に）
-        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024,
-                                   diskCapacity: 256 * 1024 * 1024)
+        URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024,
+                                   diskCapacity: 128 * 1024 * 1024)
     }
 
     var body: some Scene {

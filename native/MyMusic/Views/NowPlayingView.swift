@@ -17,7 +17,7 @@ struct NowPlayingView: View {
                     VStack(spacing: 18) {
                         topBar(track)
                         JacketView(track: track, size: 318, radius: 14)
-                            .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+                            .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
                         titleRow(track)
                         seekBar
                         controls
@@ -294,7 +294,7 @@ struct NowPlayingView: View {
                     }
                     .frame(height: 150, alignment: .topLeading)
                     .clipped()
-                    .animation(.spring(response: 0.45, dampingFraction: 0.9),
+                    .animation(.easeOut(duration: 0.25),
                                value: activeIndex(in: track))
                 }
             }
@@ -302,7 +302,7 @@ struct NowPlayingView: View {
             .padding(18)
             .background(library.palette(for: track).lyricsCard)
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            .animation(.easeInOut(duration: 0.6), value: library.palette(for: track))
+            .animation(.easeInOut(duration: 0.35), value: library.palette(for: track))
         }
         .buttonStyle(.plain)
     }
@@ -355,12 +355,11 @@ struct LyricsFullView: View {
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: 22) {
                             ForEach(Array(track.adjustedLyrics.enumerated()), id: \.element.id) { index, line in
                                 Text(line.text)
                                     .font(.system(size: 28, weight: .bold)).tracking(-0.3)
                                     .foregroundStyle(.white.opacity(opacity(for: index)))
-                                    .blur(radius: blur(for: index))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .expandedHitArea(horizontal: 12, vertical: 10)
                                     .id(index)
@@ -418,9 +417,6 @@ struct LyricsFullView: View {
         case 2: return 0.38
         default: return 0.28
         }
-    }
-    private func blur(for index: Int) -> CGFloat {
-        min(6, CGFloat(distance(index)) * 2)
     }
     private func format(_ t: Double) -> String {
         let s = Int(t)
