@@ -260,20 +260,14 @@ final class QobuzService: ObservableObject {
         return order.compactMap { merged[$0] }
     }
 
-    nonisolated private static let romajiLock = NSLock()
-    nonisolated private static var romajiCache: [String: String] = [:]
+    nonisolated private static let romajiCache = NSCache<NSString, NSString>()
     nonisolated static func romaji(_ string: String) -> String {
-        romajiLock.lock()
-        if let hit = romajiCache[string] { romajiLock.unlock(); return hit }
-        romajiLock.unlock()
+        if let hit = romajiCache.object(forKey: string as NSString) { return hit as String }
         let mutable = NSMutableString(string: string)
         CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
         CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
         let out = normalize(mutable as String)
-        romajiLock.lock()
-        if romajiCache.count > 2000 { romajiCache.removeAll() }
-        romajiCache[string] = out
-        romajiLock.unlock()
+        romajiCache.setObject(out as NSString, forKey: string as NSString)
         return out
     }
 

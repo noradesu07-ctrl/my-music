@@ -128,14 +128,7 @@ enum UnifiedSearch {
             }
             extraQobuz = await withTaskGroup(of: QobuzService.QTrack?.self) { group in
                 for apple in needQobuz {
-                    group.addTask { @MainActor in
-                        let found = (try? await QobuzService.shared.search(
-                            query: "\(apple.artist) \(apple.title)", limit: 10)) ?? []
-                        return bestMatch(in: found, title: apple.title, artist: apple.artist,
-                                         duration: apple.duration) {
-                            ($0.title, $0.artist, $0.duration)
-                        }
-                    }
+                    group.addTask { await qobuzMatch(apple) }
                 }
                 var out: [QobuzService.QTrack] = []
                 for await track in group { if let track { out.append(track) } }
@@ -143,6 +136,14 @@ enum UnifiedSearch {
             }
         }
         return (extraYTM, extraQobuz)
+    }
+
+    @MainActor
+    private static func qobuzMatch(_ apple: MetadataCandidate) async -> QobuzService.QTrack? {
+        let found = (try? await QobuzService.shared.search(
+            query: "\(apple.artist) \(apple.title)", limit: 10)) ?? []
+        return bestMatch(in: found, title: apple.title, artist: apple.artist,
+                         duration: apple.duration) { ($0.title, $0.artist, $0.duration) }
     }
 
     private static func appleTrack(_ apple: MetadataCandidate) -> Track {

@@ -231,10 +231,7 @@ struct SearchView: View {
         // Apple(iTunes JP)を主軸に、YTM/Qobuzは並行取得して音源を紐付ける
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let appleTask = MetadataService.search(title: q, artist: "")
-        let qobuzTask = Task { @MainActor () -> [QobuzService.QTrack] in
-            guard QobuzService.shared.isActive else { return [] }
-            return (try? await QobuzService.shared.search(query: q, limit: 20)) ?? []
-        }
+        async let qobuzTask = fetchQobuz(query: q)
         let apple = (try? await appleTask) ?? []
         var songs: [YouTubeMusicService.Song] = []
         do {
@@ -256,7 +253,7 @@ struct SearchView: View {
         async let enrichTask = UnifiedSearch.enrichMissing(
             itunes: apple, ytm: songs, qobuz: [],
             qobuzActive: QobuzService.shared.isActive)
-        var qobuz = await qobuzTask.value
+        var qobuz = await qobuzTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !qobuz.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
@@ -274,6 +271,12 @@ struct SearchView: View {
         if !unified.isEmpty { onlineError = nil; searchCache[q] = unified }
         searchedQuery = q
         searchingOnline = false
+    }
+
+    @MainActor
+    private func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
+        guard QobuzService.shared.isActive else { return [] }
+        return (try? await QobuzService.shared.search(query: query, limit: 20)) ?? []
     }
 
     /// 一覧用に小さいジャケットURLへ（1080px/600pxを48pt表示に使わない）
