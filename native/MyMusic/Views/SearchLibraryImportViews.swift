@@ -216,14 +216,12 @@ struct SearchView: View {
         }
     }
 
-    @MainActor
     private func searchOnline() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else {
             unified = []; previewCandidates = []; onlineError = nil
             return
         }
-        // キャッシュがあれば即表示して終わり（再取得で待たせない）
         if let cached = searchCache[q] {
             unified = cached; searchedQuery = q; searchingOnline = false
             prefetchTop(cached)
@@ -234,68 +232,61 @@ struct SearchView: View {
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { searchingOnline = false; return }
         onlineError = nil
-        let started = Date()
-        // Apple/YTM/Qobuzを並行取得し、返ってきた順に段階表示する。
-        // 以前は一番遅いソース（補完検索含む）が返るまで何も出なかった。
-        async let appleTask = MetadataService.search(title: q, artist: "")
+        // Apple(iTunes JP)を主軸に、YTM/Qobuzは並行取得して音源を紐付ける
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
+        async let appleTask = MetadataService.search(title: q, artist: "")
         async let qobuzTask = fetchQobuz(query: q)
-        let artists = Set(library.tracks.map(\.artist))
-        // 1) Appleが返った時点でまず表示（順位はAppleが正）
         let apple = (try? await appleTask) ?? []
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        let artists = Set(library.tracks.map(\.artist))
+        // Appleが返った時点でまず表示（YTM/Qobuz待ちで空にしない）
         if !apple.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: [], qobuz: [],
-                                              itunes: apple, libraryArtists: artists)
-            searchedQuery = q; onlineError = nil; prefetchTop(unified)
+                                          itunes: apple, libraryArtists: artists)
+            searchedQuery = q
             previewCandidates = apple.filter { $0.previewURL != nil }
-            print("[MyMusic] search \(q) apple \(Int(Date().timeIntervalSince(started) * 1000))ms")
         }
-        // 2) YTMが返ったら音源を紐付けて更新
         var songs: [YouTubeMusicService.Song] = []
-        var songsFailed = false
-        do { songs = try await songsTask } catch { songsFailed = true }
-        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        let mergedSongs = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [],
-                                              itunes: apple, libraryArtists: artists)
-        if !mergedSongs.isEmpty {
-            unified = mergedSongs; searchedQuery = q; onlineError = nil
-            prefetchTop(mergedSongs)
+        do {
+            songs = try await songsTask
+        } catch {
+            if unified.isEmpty && apple.isEmpty {
+                onlineError = "検索に失敗しました（通信環境を確認してね）"
+            }
         }
-        // 3) Qobuzが返ったらFLACバッジを付けて更新
-        let qobuz = await qobuzTask
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !apple.isEmpty || !songs.isEmpty {
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [],
+                                          itunes: apple, libraryArtists: artists)
+            searchedQuery = q
+            prefetchTop(unified)
+        }
+        var qobuz = await qobuzTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !qobuz.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
                                           itunes: apple, libraryArtists: artists)
             prefetchTop(unified)
         }
-        if songsFailed && unified.isEmpty {
-            onlineError = "検索に失敗しました（通信環境を確認してね）"
-        }
-        if !unified.isEmpty { searchCache[q] = unified }
+        previewCandidates = apple.filter { $0.previewURL != nil }
+        if !unified.isEmpty { onlineError = nil; searchCache[q] = unified }
         searchedQuery = q
         searchingOnline = false
         // 補完検索はスピナーを止めた後に（バッジだけ後から更新）
         let extra = await UnifiedSearch.enrichMissing(
             itunes: apple, ytm: songs, qobuz: qobuz,
             qobuzActive: QobuzService.shared.isActive)
-        if q == query.trimmingCharacters(in: .whitespaces),
-           !extra.ytm.isEmpty || !extra.qobuz.isEmpty {
-            var allSongs = songs
-            allSongs += extra.ytm.filter { e in !allSongs.contains { $0.videoID == e.videoID } }
-            var allQobuz = qobuz
-            allQobuz += extra.qobuz.filter { e in !allQobuz.contains { $0.id == e.id } }
-            unified = UnifiedSearch.merge(query: q, ytm: allSongs, qobuz: allQobuz,
-                                          itunes: apple, libraryArtists: artists)
-            searchCache[q] = unified
-            prefetchTop(unified)
-        }
-        print("[MyMusic] search \(q) done \(Int(Date().timeIntervalSince(started) * 1000))ms")
+        guard q == query.trimmingCharacters(in: .whitespaces),
+              !extra.ytm.isEmpty || !extra.qobuz.isEmpty else { return }
+        songs += extra.ytm.filter { e in !songs.contains { $0.videoID == e.videoID } }
+        qobuz += extra.qobuz.filter { e in !qobuz.contains { $0.id == e.id } }
+        unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
+                                      itunes: apple, libraryArtists: artists)
+        searchCache[q] = unified
+        prefetchTop(unified)
     }
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
-    @MainActor
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
         for result in results.prefix(5) {
             if let videoID = result.track.streamVideoID {
