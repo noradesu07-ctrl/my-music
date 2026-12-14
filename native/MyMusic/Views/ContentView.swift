@@ -62,9 +62,9 @@ struct MiniPlayerView: View {
             .frame(maxWidth: .infinity, minHeight: 52)
             .contentShape(Rectangle())
             .offset(x: dragOffset)
-            .onTapGesture {
+            .highPriorityGesture(TapGesture().onEnded {
                 if didSwipe { didSwipe = false } else { onTap() }
-            }
+            })
             .simultaneousGesture(swipeGesture)
 
             controlButton("backward.fill", size: 18) { player.previous(forceTrack: true) }
@@ -97,7 +97,7 @@ struct MiniPlayerView: View {
 
     // 横スワイプで曲送り：左=次、右=前（タイトル領域のみ）
     private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 20)
+        DragGesture(minimumDistance: 28)
             .onChanged { value in
                 let dx = value.translation.width
                 guard abs(dx) > abs(value.translation.height) * 1.5 else { return }
