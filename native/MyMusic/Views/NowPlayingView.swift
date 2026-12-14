@@ -105,7 +105,10 @@ struct NowPlayingView: View {
                         Button(playlist.name) { library.addToPlaylist(track, playlist: playlist) }
                     }
                 } label: { Label("プレイリストに追加", systemImage: "text.badge.plus") }
-                Button { library.toggleLike(track) } label: {
+                Button {
+                if track.isStreaming { Task { await importStreaming(track) } }
+                else { library.toggleLike(track) }
+            } label: {
                     Label(track.liked ? "お気に入りから外す" : "お気に入りに追加", systemImage: "heart")
                 }
             } label: {
@@ -127,12 +130,9 @@ struct NowPlayingView: View {
                     Text("読み込み中…").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
                 }
             }
-            if let videoID = track.streamVideoID {
+            if track.qobuzTrackID != nil || track.streamVideoID != nil {
                 Button {
-                    Task {
-                        await pipeline.startYouTube(
-                            urlString: "https://www.youtube.com/watch?v=\(videoID)", known: track)
-                    }
+                    Task { await importStreaming(track) }
                 } label: {
                     HStack {
                         if pipeline.isBusy { ProgressView().tint(.black) }
@@ -145,13 +145,25 @@ struct NowPlayingView: View {
                     .clipShape(Capsule())
                 }
                 .disabled(pipeline.isBusy)
-                Text("ストリーミング再生中（YouTube Music）。追加すると候補・歌詞・軽量化をして端末に保存できるよ")
+                Text("ストリーミング再生中（\(track.sourceLabel)）。追加すると候補・歌詞・軽量化をして端末に保存できるよ")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
             } else {
-                Text("iTunes試聴（30秒）").font(.system(size: 12))
+                Text(track.sourceLabel).font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.6))
             }
+        }
+    }
+
+    private func importStreaming(_ track: Track) async {
+        if let qid = track.qobuzTrackID {
+            await pipeline.startQobuz(QobuzService.QTrack(
+                id: qid, title: track.title, artist: track.artist, album: track.album,
+                duration: track.duration,
+                artworkURL: track.artworkURLString.flatMap(URL.init(string:))))
+        } else if let videoID = track.streamVideoID {
+            await pipeline.startYouTube(
+                urlString: "https://www.youtube.com/watch?v=\(videoID)", known: track)
         }
     }
 
@@ -171,12 +183,12 @@ struct NowPlayingView: View {
             Button { library.toggleLike(track) } label: {
                 ZStack {
                     Circle()
-                        .fill(track.liked ? Theme.green : Color.clear)
-                        .overlay(Circle().stroke(track.liked ? Theme.green : Color.white.opacity(0.5), lineWidth: 1.5))
+                        .fill((!track.isStreaming && track.liked) ? Theme.green : Color.clear)
+                        .overlay(Circle().stroke((!track.isStreaming && track.liked) ? Theme.green : Color.white.opacity(0.5), lineWidth: 1.5))
                         .frame(width: 32, height: 32)
-                    Image(systemName: track.liked ? "checkmark" : "plus")
+                    Image(systemName: (!track.isStreaming && track.liked) ? "checkmark" : "plus")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(track.liked ? .black : .white.opacity(0.8))
+                        .foregroundStyle((!track.isStreaming && track.liked) ? .black : .white.opacity(0.8))
                 }
                 .expandedHitArea(10)
             }

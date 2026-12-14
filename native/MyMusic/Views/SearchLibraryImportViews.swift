@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 // MARK: - 検索
@@ -9,8 +10,7 @@ struct SearchView: View {
     @AppStorage("recentSearches") private var recentRaw = ""
     @ObservedObject private var network = NetworkMonitor.shared
     @ObservedObject private var pipeline = ImportPipeline.shared
-    @State private var onlineSongs: [YouTubeMusicService.Song] = []
-    @State private var qobuzSongs: [QobuzService.QTrack] = []
+    @State private var unified: [UnifiedSearch.Result] = []
     @State private var previewCandidates: [MetadataCandidate] = []
     @State private var searchingOnline = false
     @State private var onlineError: String? = nil
@@ -118,12 +118,12 @@ struct SearchView: View {
         }
     }
 
-    /// YouTube Music検索（オンライン）＋iTunes試聴フォールバック
+    /// YouTube Music＋Qobuz統合検索（同じ曲は1件、ヒット順）
     @ViewBuilder
     private var onlineSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("YouTube Music")
+                Text("曲")
                     .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                 if searchingOnline { ProgressView().tint(.white) }
             }
@@ -132,17 +132,17 @@ struct SearchView: View {
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
             } else if let onlineError {
                 Text(onlineError).font(.system(size: 13)).foregroundStyle(.red)
-            } else if onlineSongs.isEmpty && !searchingOnline && searchedQuery == query {
+            } else if unified.isEmpty && !searchingOnline && searchedQuery == query {
                 Text("オンラインでも見つかりませんでした")
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
             }
-            ForEach(onlineSongs) { song in
+            ForEach(unified) { result in
                 Button {
                     saveRecent()
-                    player.play(song.track, in: onlineSongs.map(\.track))
+                    player.play(result.track, in: unified.map(\.track))
                 } label: {
                     HStack(spacing: 12) {
-                        if let url = song.thumbnailURL ?? song.artworkURL {
+                        if let url = result.track.artworkURLString.flatMap(URL.init(string:)) {
                             AsyncImage(url: url) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Theme.card }
@@ -150,12 +150,22 @@ struct SearchView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(song.title).foregroundStyle(.white).lineLimit(1)
-                            Text(song.album.isEmpty ? song.artist : "\(song.artist) ・ \(song.album)")
+                            Text(result.track.title).foregroundStyle(.white).lineLimit(1)
+                            Text(result.track.album.isEmpty ? result.track.artist
+                                 : "\(result.track.artist) ・ \(result.track.album)")
                                 .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
                         }
                         Spacer()
-                        Text(song.track.durationText)
+                        ForEach(result.badges, id: \.self) { badge in
+                            Text(badge)
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6).frame(height: 18)
+                                .background(badge == "FLAC" ? Theme.green.opacity(0.2)
+                                            : Color.white.opacity(0.1))
+                                .foregroundStyle(badge == "FLAC" ? Theme.green : Theme.sub)
+                                .clipShape(Capsule())
+                        }
+                        Text(result.track.durationText)
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     }
                     .frame(minHeight: 56)
@@ -167,54 +177,18 @@ struct SearchView: View {
                 .contextMenu {
                     Button {
                         Task {
-                            await pipeline.startYouTube(
-                                urlString: "https://www.youtube.com/watch?v=\(song.videoID)",
-                                known: song.track)
+                            if let qobuz = result.qobuz {
+                                await pipeline.startQobuz(qobuz)
+                            } else if let videoID = result.track.streamVideoID {
+                                await pipeline.startYouTube(
+                                    urlString: "https://www.youtube.com/watch?v=\(videoID)",
+                                    known: result.track)
+                            }
                         }
                     } label: { Label("ライブラリに追加（取り込み）", systemImage: "arrow.down.circle") }
                 }
             }
-            if network.isOnline && !qobuzSongs.isEmpty {
-                Text("Qobuzロスレス")
-                    .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                    .padding(.top, 8)
-                ForEach(qobuzSongs) { song in
-                    Button {
-                        saveRecent()
-                        player.play(song.track, in: qobuzSongs.map(\.track))
-                    } label: {
-                        HStack(spacing: 12) {
-                            if let url = song.artworkURL {
-                                AsyncImage(url: url) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: { Theme.card }
-                                .frame(width: 48, height: 48)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(song.title).foregroundStyle(.white).lineLimit(1)
-                                Text(song.album.isEmpty ? song.artist : "\(song.artist) ・ \(song.album)")
-                                    .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
-                            }
-                            Spacer()
-                            Text("FLAC")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Theme.green)
-                            Text(song.track.durationText)
-                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
-                        }
-                        .frame(minHeight: 56)
-                        .expandedHitArea(horizontal: 8, vertical: 4)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            Task { await pipeline.startQobuz(song) }
-                        } label: { Label("ライブラリに追加（ロスレス取り込み）", systemImage: "arrow.down.circle") }
-                    }
-                }
-            }
-            if network.isOnline && !previewCandidates.isEmpty {
+            if network.isOnline && unified.isEmpty && !previewCandidates.isEmpty {
                 Text("iTunes試聴（30秒）")
                     .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
                     .padding(.top, 8)
@@ -228,13 +202,6 @@ struct SearchView: View {
                         player.play(track, in: [track])
                     } label: {
                         HStack(spacing: 12) {
-                            if let url = candidate.artworkURL {
-                                AsyncImage(url: url) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: { Theme.card }
-                                .frame(width: 48, height: 48)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(candidate.title).foregroundStyle(.white).lineLimit(1)
                                 Text(candidate.artist)
@@ -244,7 +211,7 @@ struct SearchView: View {
                             Image(systemName: "play.circle").foregroundStyle(Theme.sub)
                         }
                         .frame(minHeight: 56)
-                    .expandedHitArea(horizontal: 8, vertical: 4)
+                        .expandedHitArea(horizontal: 8, vertical: 4)
                     }
                     .buttonStyle(.plain)
                 }
@@ -255,7 +222,7 @@ struct SearchView: View {
     private func searchOnline() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else {
-            onlineSongs = []; previewCandidates = []; qobuzSongs = []; onlineError = nil
+            unified = []; previewCandidates = []; onlineError = nil
             return
         }
         try? await Task.sleep(nanoseconds: 250_000_000)
@@ -267,20 +234,22 @@ struct SearchView: View {
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let previewTask = MetadataService.search(title: q, artist: "")
         async let qobuzTask: [QobuzService.QTrack] = QobuzService.shared.isActive
-            ? ((try? await QobuzService.shared.search(query: q, limit: 8)) ?? [])
+            ? ((try? await QobuzService.shared.search(query: q, limit: 20)) ?? [])
             : []
+        var songs: [YouTubeMusicService.Song] = []
         do {
-            onlineSongs = try await songsTask
-            for song in onlineSongs.prefix(5) {
+            songs = try await songsTask
+            for song in songs.prefix(5) {
                 YouTubeService.prefetch(videoID: song.videoID)
             }
         } catch {
-            onlineSongs = []
             onlineError = "YouTube Music検索に失敗しました（通信環境を確認してね）"
         }
-        qobuzSongs = await qobuzTask
-        previewCandidates = ((try? await previewTask) ?? [])
-            .filter { $0.previewURL != nil }
+        let qobuz = await qobuzTask
+        let previews = ((try? await previewTask) ?? []).filter { $0.previewURL != nil }
+        previewCandidates = previews
+        unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews)
+        if !unified.isEmpty { onlineError = nil }
         searchedQuery = q
         searchingOnline = false
     }
@@ -356,6 +325,10 @@ struct LibraryView: View {
     @AppStorage("keepOriginalFile") private var keepOriginal = false
     @State private var compressing = false
     @State private var compressStatus = ""
+    @State private var backupURL: URL? = nil
+    @State private var showRestorePicker = false
+    @State private var backupStatus = ""
+    @AppStorage("lastLibraryBackupAt") private var lastBackupAt: Double = 0
 
     private var shownTracks: [Track] {
         switch chip {
@@ -384,6 +357,7 @@ struct LibraryView: View {
                     chips
                     compressionCard
                     QobuzSettingsCard()
+                    backupCard
                     if chip == "プレイリスト" {
                         playlistList
                     } else {
@@ -420,6 +394,58 @@ struct LibraryView: View {
                 TrackEditView(track: track)
                     .environmentObject(library)
                     .environmentObject(player)
+            }
+        }
+    }
+
+    private var backupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("バックアップ")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Text(lastBackupAt > 0
+                 ? "前回：\(Date(timeIntervalSince1970: lastBackupAt).formatted(date: .abbreviated, time: .shortened))。アップデートで消えても、書き出したzipから戻せるよ"
+                 : "アップデートで曲が消えても戻せるよう、たまにzipで書き出してファイルに保存してね")
+                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            if lastBackupAt == 0 || Date().timeIntervalSince1970 - lastBackupAt > 7 * 24 * 3600 {
+                Text("そろそろバックアップしとくと安心だよ")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.green)
+            }
+            HStack(spacing: 12) {
+                Button {
+                    do { backupURL = try LibraryBackup.export(library: library) }
+                    catch { backupStatus = "書き出しに失敗：\(error.localizedDescription)" }
+                } label: {
+                    Text("書き出す").font(.system(size: 15, weight: .bold))
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Theme.green).foregroundStyle(.black)
+                        .clipShape(Capsule())
+                }
+                Button { showRestorePicker = true } label: {
+                    Text("復元する").font(.system(size: 15, weight: .bold))
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Color.white.opacity(0.12)).foregroundStyle(.white)
+                        .clipShape(Capsule())
+                }
+            }
+            if !backupStatus.isEmpty {
+                Text(backupStatus).font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .sheet(item: $backupURL) { url in
+            ShareSheet(items: [url])
+        }
+        .fileImporter(isPresented: $showRestorePicker,
+                      allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                do {
+                    let count = try LibraryBackup.restore(from: url, library: library)
+                    backupStatus = "\(count)曲を復元したよ"
+                } catch {
+                    backupStatus = "復元に失敗：\(error.localizedDescription)"
+                }
             }
         }
     }
@@ -1002,4 +1028,14 @@ struct WaveformTrimView: View {
         let s = Int(t)
         return String(format: "%d:%02d", s / 60, s % 60)
     }
+}
+
+extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

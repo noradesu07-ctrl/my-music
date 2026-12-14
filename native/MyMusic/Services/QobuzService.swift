@@ -18,6 +18,7 @@ final class QobuzService: ObservableObject {
         var album: String
         var duration: Double
         var artworkURL: URL?
+        var popularity: Double = 0
         var track: Track {
             var t = Track(title: title, artist: artist, album: album, duration: duration)
             t.qobuzTrackID = id
@@ -240,6 +241,34 @@ final class QobuzService: ObservableObject {
     // MARK: - 検索・マッチ・ストリーム
 
     func search(query: String, limit: Int = 10) async throws -> [QTrack] {
+        // 日本語クエリはローマ字版でも引く（Qobuzは邦楽がローマ字表記中心）
+        var queries = [query]
+        let romaji = Self.romaji(query)
+        if romaji != Self.normalize(query), romaji.count >= 2 { queries.append(romaji) }
+        var merged: [String: QTrack] = [:]
+        var order: [String] = []
+        var firstError: Error? = nil
+        for q in queries {
+            do {
+                for track in try await searchOnce(query: q, limit: max(limit, 20)) {
+                    if merged[track.id] == nil { order.append(track.id) }
+                    merged[track.id] = track
+                }
+            } catch { if firstError == nil { firstError = error } }
+        }
+        if merged.isEmpty, let firstError { throw firstError }
+        return order.compactMap { merged[$0] }
+    }
+
+    static func romaji(_ string: String) -> String {
+        let mutable = NSMutableString(string: string)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        return normalize(mutable as String)
+    }
+
+    private func searchOnce(query: String, limit: Int) async throws -> [QTrack] {
+
         let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         let object: [String: Any]
         do {
@@ -272,7 +301,8 @@ final class QobuzService: ObservableObject {
                 id: id, title: title, artist: artist,
                 album: album?["title"] as? String ?? "",
                 duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
-                artworkURL: image.flatMap(URL.init(string:)))
+                artworkURL: image.flatMap(URL.init(string:)),
+                popularity: (item["popularity"] as? NSNumber)?.doubleValue ?? 0)
         }
     }
 

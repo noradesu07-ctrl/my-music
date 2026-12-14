@@ -26,6 +26,12 @@ struct Track: Identifiable, Codable, Hashable {
     var artworkURLString: String? = nil  // オンラインジャケットURL
     var qobuzTrackID: String? = nil      // Qobuzロスレス用
     var isStreaming: Bool { streamVideoID != nil || streamURLString != nil || qobuzTrackID != nil }
+    var sourceLabel: String {
+        if qobuzTrackID != nil { return "Qobuzロスレス" }
+        if streamVideoID != nil { return "YouTube Music" }
+        if streamURLString != nil { return "iTunes試聴（30秒）" }
+        return "ライブラリ"
+    }
 
     var color: Color { Color(hue: hue, saturation: 0.55, brightness: 0.75) }
     var durationText: String {
