@@ -12,14 +12,14 @@ struct ContentView: View {
             Tab("ライブラリ", systemImage: "music.note.list") { LibraryView() }
             Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
         // tabViewBottomAccessoryはLiquid Glass側がタップを吸って
         // 再生/停止ボタンが誤判定されるため、自前オーバーレイにする
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let track = player.current {
                 MiniPlayerView(track: track) { showNowPlaying = true }
                     .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 84)  // タブバー(約64+余白)の上に浮かせ、ラベルと被らない
             }
         }
         .sheet(isPresented: $showNowPlaying) {

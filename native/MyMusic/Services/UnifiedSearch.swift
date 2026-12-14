@@ -19,7 +19,8 @@ enum UnifiedSearch {
     static func merge(query: String,
                       ytm: [YouTubeMusicService.Song],
                       qobuz: [QobuzService.QTrack],
-                      itunes: [MetadataCandidate]) -> [Result] {
+                      itunes: [MetadataCandidate],
+                      libraryArtists: Set<String> = []) -> [Result] {
         var results: [Result] = []
         for (index, song) in ytm.enumerated() {
             results.append(Result(
@@ -47,13 +48,30 @@ enum UnifiedSearch {
                                       qobuz: song, score: s))
             }
         }
-        // iTunes（日本ストア）に在る曲は邦楽の本物として加点
+        // iTunes日本ストアの順位＝日本の知名度として強く効かせる
+        // （例: "Gamble"単体でも清水翔太が1位に来る）
+        let jpGenres = ["J-Pop", "アニメ", "演歌", "歌謡曲"]
         for result in results.indices {
             let t = results[result].track
-            if itunes.contains(where: {
+            if let rank = itunes.firstIndex(where: {
                 similar($0.title, t.title) && (similar($0.artist, t.artist)
                     || QobuzService.romaji($0.artist) == QobuzService.romaji(t.artist))
-            }) { results[result].score += 10 }
+            }) {
+                results[result].score += max(0, 70 - Double(rank) * 6)
+                if jpGenres.contains(itunes[rank].genre) { results[result].score += 25 }
+                if hasJapanese(itunes[rank].artist) {
+                    results[result].score += 20
+                    // 表示も日本語表記に寄せる
+                    if !hasJapanese(results[result].track.artist) {
+                        results[result].track.artist = itunes[rank].artist
+                    }
+                }
+            }
+            // ライブラリにあるアーティストは好みとして優先
+            if libraryArtists.contains(where: {
+                similar($0, t.artist)
+                    || QobuzService.romaji($0) == QobuzService.romaji(t.artist)
+            }) { results[result].score += 30 }
         }
         return results.sorted { $0.score > $1.score }
     }
@@ -104,6 +122,9 @@ enum UnifiedSearch {
         }
         // 日本語クエリに日本語表記で当たってる曲を優先
         if hasJapanese(query), hasJapanese(title) || hasJapanese(artist) { s += 8 }
+        // 日本のアーティスト/表記を強く優先（英語タイトルだけの検索でも邦楽が上）
+        if hasJapanese(artist) { s += 35 }
+        if hasJapanese(album) { s += 10 }
         // カラオケ/カバー/ライブ等の混入を下げる（クエリ自体にある場合は除く）
         for word in ["karaoke", "カラオケ", "cover", "カバー", "instrumental",
                      "off vocal", "live", "ライブ", "sped up", "nightcore"] {

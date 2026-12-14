@@ -233,7 +233,7 @@ struct SearchView: View {
         // 全部並行開始。YTMが返った時点で即表示し、Qobuz/iTunesは後から合流
         // （一番遅いソースを待たない）
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
-        async let previewTask = MetadataService.search(title: q, artist: "")
+        let previewTask = Task { (try? await MetadataService.search(title: q, artist: "")) ?? [] }
         async let qobuzTask: [QobuzService.QTrack] = QobuzService.shared.isActive
             ? ((try? await QobuzService.shared.search(query: q, limit: 20)) ?? [])
             : []
@@ -247,21 +247,29 @@ struct SearchView: View {
             }
         }
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        // iTunes日本ストア順位を最初から効かせるため最大0.9秒だけ待つ
+        let earlyPreviews = await withTaskGroup(of: [MetadataCandidate]?.self) { group in
+            group.addTask { await previewTask.value }
+            group.addTask { try? await Task.sleep(nanoseconds: 900_000_000); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? []
+        }
         if !songs.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [], itunes: [])
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [], itunes: earlyPreviews, libraryArtists: Set(library.tracks.map(\.artist)))
             searchedQuery = q
         }
         let qobuz = await qobuzTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !qobuz.isEmpty || songs.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: [])
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: earlyPreviews, libraryArtists: Set(library.tracks.map(\.artist)))
             searchedQuery = q
         }
-        let previews = ((try? await previewTask) ?? []).filter { $0.previewURL != nil }
+        let previews = (await previewTask.value).filter { $0.previewURL != nil }
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         previewCandidates = previews
         if !previews.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews)
+            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz, itunes: previews, libraryArtists: Set(library.tracks.map(\.artist)))
         }
         if !unified.isEmpty { onlineError = nil; searchCache[q] = unified }
         searchedQuery = q
