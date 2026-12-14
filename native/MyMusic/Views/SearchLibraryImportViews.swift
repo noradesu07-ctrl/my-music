@@ -59,7 +59,8 @@ struct SearchView: View {
                                         Text(term).foregroundStyle(.white)
                                         Spacer()
                                     }
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: 48)
+                                    .expandedHitArea(horizontal: 8, vertical: 4)
                                 }
                             }
                         }
@@ -85,6 +86,7 @@ struct SearchView: View {
                                 }
                                 .padding(14).background(Theme.card)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .expandedHitArea(4)
                             }
                             .buttonStyle(PressableStyle())
                         }
@@ -156,6 +158,7 @@ struct SearchView: View {
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     }
                     .frame(minHeight: 56)
+                    .expandedHitArea(horizontal: 8, vertical: 4)
                     .opacity(network.isOnline ? 1 : 0.4)
                 }
                 .buttonStyle(.plain)
@@ -200,6 +203,7 @@ struct SearchView: View {
                             Image(systemName: "play.circle").foregroundStyle(Theme.sub)
                         }
                         .frame(minHeight: 56)
+                    .expandedHitArea(horizontal: 8, vertical: 4)
                     }
                     .buttonStyle(.plain)
                 }
@@ -265,6 +269,7 @@ struct SearchView: View {
                     }
                     .frame(height: 92)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .expandedHitArea(4)
                 }
             }
         }
@@ -328,7 +333,7 @@ struct LibraryView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 44, height: 44).expandedHitArea(8)
                         }
                     }
                     chips
@@ -404,9 +409,9 @@ struct LibraryView: View {
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
             }
             Toggle("取り込み時に自動で軽くする", isOn: $compressOnImport)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
             Toggle("元ファイルを保持する", isOn: $keepOriginal)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
             Button {
                 Task { await compressAll() }
             } label: {
@@ -471,6 +476,7 @@ struct LibraryView: View {
                     Spacer()
                 }
                 .frame(minHeight: 64)
+                .expandedHitArea(horizontal: 8, vertical: 4)
             }
             ForEach(library.playlists) { playlist in
                 NavigationLink {
@@ -488,6 +494,7 @@ struct LibraryView: View {
                         Spacer()
                     }
                     .frame(minHeight: 64)
+                .expandedHitArea(horizontal: 8, vertical: 4)
                 }
                 .contextMenu {
                     Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
@@ -528,7 +535,7 @@ struct PlaylistDetailView: View {
                         Image(systemName: "shuffle")
                             .font(.system(size: 22))
                             .foregroundStyle(player.shuffle ? Theme.green : .white)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 44, height: 44).expandedHitArea(8)
                     }
                     .disabled(tracks.isEmpty)
                     Spacer()
@@ -540,6 +547,7 @@ struct PlaylistDetailView: View {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 22)).foregroundStyle(.black)
                         }
+                        .expandedHitArea(8)
                     }
                     .disabled(tracks.isEmpty)
                 }
@@ -605,6 +613,7 @@ struct ImportView: View {
                         .padding(16)
                         .background(Theme.card)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .expandedHitArea(4)
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -743,6 +752,7 @@ struct ImportConfirmView: View {
                             }
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(pipeline.selectedCandidateID == nil ? Theme.green : Theme.sub)
+                            .expandedHitArea(horizontal: 12, vertical: 14)
                         }
                         if pipeline.candidates.isEmpty {
                             Text("候補が見つかりませんでした。元の情報のまま登録できます")
@@ -776,6 +786,8 @@ struct ImportConfirmView: View {
                                                 .foregroundStyle(Theme.green)
                                         }
                                     }
+                                    .frame(minHeight: 56)
+                                    .expandedHitArea(horizontal: 8, vertical: 6)
                                 }
                             }
                         }
@@ -795,6 +807,7 @@ struct ImportConfirmView: View {
                             }
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Theme.green)
+                            .expandedHitArea(horizontal: 12, vertical: 14)
                         }
                         if pipeline.isBusy {
                             HStack(spacing: 8) {
@@ -912,7 +925,9 @@ struct WaveformTrimView: View {
             .foregroundStyle(Theme.sub)
             HStack(spacing: 16) {
                 Button("開始を0に") { start = 0 }
+                    .expandedHitArea(horizontal: 14, vertical: 14)
                 Button("終了を最後に") { end = duration }
+                    .expandedHitArea(horizontal: 14, vertical: 14)
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Theme.green)
@@ -923,7 +938,9 @@ struct WaveformTrimView: View {
         Rectangle()
             .fill(.white)
             .frame(width: 4, height: 80)
-            .offset(x: x - 2)
+            .frame(width: 44, height: 80)
+            .contentShape(Rectangle())
+            .offset(x: x - 22)
             .gesture(DragGesture().onChanged { value in onDrag(value.location.x) })
     }
 

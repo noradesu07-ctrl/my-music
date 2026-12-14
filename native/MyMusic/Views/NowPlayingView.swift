@@ -87,6 +87,7 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular.interactive(), in: .circle)
+                    .expandedHitArea(8)
             }
             Spacer()
             VStack(spacing: 1) {
@@ -112,6 +113,7 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular.interactive(), in: .circle)
+                    .expandedHitArea(8)
             }
         }
     }
@@ -176,6 +178,7 @@ struct NowPlayingView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(track.liked ? .black : .white.opacity(0.8))
                 }
+                .expandedHitArea(10)
             }
         }
     }
@@ -186,6 +189,8 @@ struct NowPlayingView: View {
                                   set: { player.seek(to: $0) }),
                    in: 0...max(player.duration, 1))
                 .tint(.white)
+                .frame(minHeight: 44)
+                .expandedHitArea(horizontal: 0, vertical: 8)
             HStack {
                 Text(format(player.currentTime))
                 Spacer()
@@ -211,11 +216,12 @@ struct NowPlayingView: View {
                     Circle().fill(player.shuffle ? Theme.green : .clear).frame(width: 4, height: 4)
                 }
                 .frame(width: 44, height: 44)
+                .expandedHitArea(8)
             }
             Spacer()
             Button { player.previous() } label: {
                 Image(systemName: "backward.fill").font(.system(size: 32)).foregroundStyle(.white)
-                    .frame(width: 56, height: 56)
+                    .frame(width: 56, height: 56).expandedHitArea(6)
             }
             Spacer()
             Button { player.toggle() } label: {
@@ -225,11 +231,12 @@ struct NowPlayingView: View {
                         .font(.system(size: 26))
                         .foregroundStyle(.black)
                 }
+                .expandedHitArea(6)
             }
             Spacer()
             Button { player.next() } label: {
                 Image(systemName: "forward.fill").font(.system(size: 32)).foregroundStyle(.white)
-                    .frame(width: 56, height: 56)
+                    .frame(width: 56, height: 56).expandedHitArea(6)
             }
             Spacer()
             Button { player.repeatMode = (player.repeatMode + 1) % 3 } label: {
@@ -240,6 +247,7 @@ struct NowPlayingView: View {
                     Circle().fill(player.repeatMode > 0 ? Theme.green : .clear).frame(width: 4, height: 4)
                 }
                 .frame(width: 44, height: 44)
+                .expandedHitArea(8)
             }
         }
     }
@@ -303,7 +311,7 @@ struct LyricsFullView: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 44, height: 44).expandedHitArea(8)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(track.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -321,6 +329,8 @@ struct LyricsFullView: View {
                                     .font(.system(size: 28, weight: .bold)).tracking(-0.3)
                                     .foregroundStyle(.white.opacity(opacity(for: index)))
                                     .blur(radius: blur(for: index))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .expandedHitArea(horizontal: 12, vertical: 10)
                                     .id(index)
                                     .onTapGesture {
                                         player.seek(to: line.time)
@@ -348,10 +358,12 @@ struct LyricsFullView: View {
                                           set: { player.seek(to: $0) }),
                            in: 0...max(player.duration, 1))
                         .tint(.white)
+                        .frame(minHeight: 44)
+                        .expandedHitArea(horizontal: 0, vertical: 8)
                     Button { player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 24)).foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
+                            .frame(width: 48, height: 48).expandedHitArea(8)
                     }
                 }
                 .padding(.horizontal, 24)

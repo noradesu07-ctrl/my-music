@@ -37,7 +37,7 @@ struct MiniPlayerView: View {
     @State private var didSwipe = false
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             // ジャケット＋タイトル＋余白の全域がタップ可能（ボタン以外）
             Button(action: {
                 if didSwipe { didSwipe = false } else { onTap() }
@@ -58,7 +58,7 @@ struct MiniPlayerView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -67,7 +67,7 @@ struct MiniPlayerView: View {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 44, height: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -76,7 +76,7 @@ struct MiniPlayerView: View {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 20))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 44)
+                    .frame(width: 44, height: 48)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -85,7 +85,7 @@ struct MiniPlayerView: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 44, height: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

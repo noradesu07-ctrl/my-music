@@ -57,6 +57,8 @@ struct TrackEditView: View {
                                 Spacer()
                                 Text(candidate.durationText).font(.caption).foregroundStyle(.secondary)
                             }
+                            .frame(minHeight: 52)
+                            .expandedHitArea(horizontal: 8, vertical: 6)
                         }
                     }
                 }
@@ -73,10 +75,13 @@ struct TrackEditView: View {
                         Slider(value: $track.lyricOffset, in: -5...5, step: 0.1)
                         HStack {
                             Button("-0.5秒") { track.lyricOffset -= 0.5 }
+                                .expandedHitArea(horizontal: 14, vertical: 14)
                             Spacer()
                             Button("リセット") { track.lyricOffset = 0 }
+                                .expandedHitArea(horizontal: 14, vertical: 14)
                             Spacer()
                             Button("+0.5秒") { track.lyricOffset += 0.5 }
+                                .expandedHitArea(horizontal: 14, vertical: 14)
                         }
                         .font(.caption)
                     }

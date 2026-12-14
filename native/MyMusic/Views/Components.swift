@@ -18,10 +18,23 @@ struct ScreenBackground: View {
     }
 }
 
+extension View {
+    /// 見た目・レイアウトを変えずにタップ当たり判定だけ広げる
+    func expandedHitArea(_ inset: CGFloat = 8) -> some View {
+        padding(inset).contentShape(Rectangle()).padding(-inset)
+    }
+    func expandedHitArea(horizontal: CGFloat, vertical: CGFloat) -> some View {
+        padding(.horizontal, horizontal).padding(.vertical, vertical)
+            .contentShape(Rectangle())
+            .padding(.horizontal, -horizontal).padding(.vertical, -vertical)
+    }
+}
+
 /// 押下でわずかに沈むボタン
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -42,6 +55,7 @@ struct ChipView: View {
                 .background(selected ? Theme.green : Color(red: 0.19, green: 0.19, blue: 0.19))
                 .foregroundStyle(selected ? .black : .white)
                 .clipShape(Capsule())
+                .expandedHitArea(horizontal: 4, vertical: 8)
         }
         .buttonStyle(PressableStyle())
     }
@@ -114,7 +128,7 @@ struct TrackRow: View {
                 .foregroundStyle(Theme.sub)
         }
         .frame(minHeight: 58)
-        .contentShape(Rectangle())
+        .expandedHitArea(horizontal: 8, vertical: 4)
     }
 }
 
@@ -134,6 +148,7 @@ struct ShelfCard: View {
                 .lineLimit(1)
         }
         .frame(width: 148, alignment: .leading)
+        .expandedHitArea(6)
     }
 }
 

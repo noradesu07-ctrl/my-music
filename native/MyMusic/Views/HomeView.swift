@@ -80,6 +80,7 @@ struct HomeView: View {
                     .frame(height: 48)
                     .background(Color(red: 0.16, green: 0.16, blue: 0.16))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .expandedHitArea(horizontal: 2, vertical: 4)
                 }
                 .buttonStyle(PressableStyle())
             }
