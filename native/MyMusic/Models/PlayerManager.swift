@@ -132,7 +132,7 @@ final class PlayerManager: NSObject, ObservableObject {
             // 間に合わなければYTMで即鳴らし、後からFLACが来たら位置を保って
             // 切り替える。以前はYTM抽出の「後」に最大3秒待っていたのが主犯。
             let qobuzOnly = track.qobuzTrackID != nil && track.streamVideoID == nil && directURL == nil
-            let remaining = qobuzOnly ? 20 : max(0.05, 1.2 - Date().timeIntervalSince(tapAt))
+            let remaining = qobuzOnly ? 20 : max(0.05, 0.7 - Date().timeIntervalSince(tapAt))
             let qobuz = await Self.withTimeout(seconds: remaining) { await qobuzTask.value }
             guard !Task.isCancelled, current?.id == track.id else { return }
             if qobuz != nil { markTiming("Qobuz解決") }
@@ -140,10 +140,10 @@ final class PlayerManager: NSObject, ObservableObject {
             if let qobuz {
                 playedQobuz = true
                 streamQualityLabel = qobuz.label
-                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 2)
+                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 1)
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
-                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 2)
+                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1)
                 // FLACアップグレード（開始を遅らせない）
                 Task { @MainActor [weak self] in
                     guard let q = await qobuzTask.value, let self,
@@ -153,7 +153,7 @@ final class PlayerManager: NSObject, ObservableObject {
                     guard pos.isFinite, pos < 10 else { return }
                     self.markTiming("FLAC切替")
                     self.streamQualityLabel = q.label
-                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 2)
+                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 1)
                     if pos > 0.3 {
                         await self.streamPlayer?.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
                     }
@@ -198,7 +198,7 @@ final class PlayerManager: NSObject, ObservableObject {
             guard failed || !t.isFinite || t < 0.2 else { return }
             if playedQobuz, let url = primary?.url ?? directURL {
                 self.streamQualityLabel = primary?.label ?? ""
-                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 2)
+                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1)
                 self.startWatchdog(track: track, primary: primary, directURL: directURL,
                                    playedQobuz: false)
                 return
@@ -210,7 +210,7 @@ final class PlayerManager: NSObject, ObservableObject {
                     guard self.current?.id == track.id, self.wantsPlay else { return }
                     self.streamQualityLabel = fresh.primary.label
                     self.playStreamItem(url: fresh.primary.url,
-                                        userAgent: fresh.primary.userAgent, forwardBuffer: 2)
+                                        userAgent: fresh.primary.userAgent, forwardBuffer: 1)
                     self.startWatchdog(track: track, primary: fresh.primary,
                                        directURL: nil, playedQobuz: false)
                     return
@@ -244,8 +244,9 @@ final class PlayerManager: NSObject, ObservableObject {
         // 小さい先読みで即再生（大きいバッファ待ちを作らない）
         item.preferredForwardBufferDuration = forwardBuffer
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-        let avPlayer = AVPlayer(playerItem: item)
-        // trueだと十分溜まるまで待つ。false＋playImmediatelyで最速開始
+        // AVPlayerを使い回す（毎回新規生成の初期化コストを避ける）
+        let avPlayer = streamPlayer ?? AVPlayer()
+        avPlayer.replaceCurrentItem(with: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = false
         streamPlayer = avPlayer
         // 実状態の変化を即UIへ（ボタン表示の正はプレイヤー側）
@@ -353,7 +354,7 @@ final class PlayerManager: NSObject, ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         streamPlayer?.pause()
-        streamPlayer = nil
+        streamPlayer?.replaceCurrentItem(with: nil) // 本体は使い回す
         statusObservation?.invalidate()
         statusObservation = nil
         if let streamEndObserver {

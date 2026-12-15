@@ -288,7 +288,7 @@ struct SearchView: View {
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
-        for result in results.prefix(5) {
+        for result in results.prefix(10) {
             let t = result.track
             if let videoID = t.streamVideoID {
                 YouTubeService.prefetch(videoID: videoID)

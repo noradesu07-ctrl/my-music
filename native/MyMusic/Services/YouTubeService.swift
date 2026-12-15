@@ -147,7 +147,18 @@ enum YouTubeService {
 
     /// 次曲などのストリームを先読み（再生開始を即時にする）
     static func prefetch(videoID: String) {
-        Task(priority: .userInitiated) { _ = try? await audioChoices(videoID: videoID) }
+        Task(priority: .userInitiated) {
+            guard let choices = try? await audioChoices(videoID: videoID),
+                  let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps })
+            else { return }
+            // 先頭256KBをRangeで温める：googlevideoのTTFB/CDNキャッシュを
+            // タップ前に済ませ、AVPlayerの初回取得を速くする
+            var req = URLRequest(url: aac.url)
+            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+            if let ua = aac.userAgent { req.setValue(ua, forHTTPHeaderField: "User-Agent") }
+            req.timeoutInterval = 8
+            _ = try? await URLSession.shared.data(for: req)
+        }
     }
 
     private static func audioChoices(videoID: String) async throws -> [StreamChoice] {
