@@ -4,6 +4,8 @@ struct ContentView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @State private var showNowPlaying = false
+    @ObservedObject private var pipeline = ImportPipeline.shared
+    @State private var showImportConfirm = false
 
     var body: some View {
         TabView {
@@ -26,6 +28,23 @@ struct ContentView: View {
             NowPlayingView()
                 .environmentObject(player)
                 .environmentObject(library)
+        }
+        // 取り込み確認シートの担当はここ（ルート）か再生画面のどちらか一方だけ。
+        // 再生画面が開いている間は再生画面側が出すので、ここでは出さない。
+        .sheet(isPresented: $showImportConfirm) {
+            ImportConfirmView(pipeline: pipeline)
+                .environmentObject(library)
+        }
+        .onChange(of: pipeline.confirmToken) { _, _ in
+            if !pipeline.playerSheetOpen && pipeline.pendingTrack != nil {
+                showImportConfirm = true
+            }
+        }
+        .onChange(of: pipeline.playerSheetOpen) { _, open in
+            // 再生画面を閉じた時点で確認待ちが残っていたらルートで出す
+            if !open && pipeline.pendingTrack != nil && !pipeline.isBusy {
+                showImportConfirm = true
+            }
         }
         .tint(.white)
         .onAppear { player.onPlay = { library.recordPlay($0) } }

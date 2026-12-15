@@ -86,7 +86,7 @@ final class PlayerManager: NSObject, ObservableObject {
         if let i = queue.firstIndex(of: track), i + 1 < queue.count {
             let next = queue[i + 1]
             if let nextID = next.streamVideoID { YouTubeService.prefetch(videoID: nextID) }
-            if next.isStreaming {
+            if next.isStreaming && next.qobuzTrackID != nil {
                 QobuzService.shared.prefetch(title: next.title, artist: next.artist,
                                              album: next.album, duration: next.duration,
                                              qobuzID: next.qobuzTrackID)

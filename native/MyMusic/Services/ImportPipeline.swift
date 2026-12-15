@@ -24,6 +24,14 @@ final class ImportPipeline: ObservableObject {
     @Published var errorMessage: String? = nil
     @Published var candidates: [MetadataCandidate] = []
     @Published var pendingTrack: Track? = nil
+    /// 確認シートの単一プレゼンター用トークン。pendingTrack設定後に明示的に要求する
+    /// （pendingTrack変更時点ではisBusy=trueで、doneになっても再発火しない問題を回避）
+    @Published var confirmToken: Int = 0
+    /// 再生画面シートが開いている間はそちらが確認シートの担当（競合防止）
+    @Published var playerSheetOpen: Bool = false
+    func requestConfirm() {
+        if pendingTrack != nil && !isBusy { confirmToken += 1 }
+    }
     @Published var pendingFileURL: URL? = nil
     @Published var waveform: [Float] = []
     @Published var trimStart: Double = 0
@@ -377,6 +385,7 @@ final class ImportPipeline: ObservableObject {
 
         pendingTrack = track
         step = .done
+        requestConfirm()
     }
 
     func apply(candidate: MetadataCandidate, to track: inout Track) {

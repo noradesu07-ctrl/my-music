@@ -32,6 +32,7 @@ enum YouTubeService {
         let isOpus: Bool
         let fileExtension: String
         var userAgent: String? = nil
+        var contentLength: Int64 = 0
     }
 
     static func videoID(from urlString: String) -> String? {
@@ -151,10 +152,10 @@ enum YouTubeService {
             guard let choices = try? await audioChoices(videoID: videoID),
                   let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps })
             else { return }
-            // 先頭256KBをRangeで温める：googlevideoのTTFB/CDNキャッシュを
+            // 先頭64KBをRangeで温める：googlevideoのTTFB/CDNキャッシュを
             // タップ前に済ませ、AVPlayerの初回取得を速くする
             var req = URLRequest(url: aac.url)
-            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+            req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
             if let ua = aac.userAgent { req.setValue(ua, forHTTPHeaderField: "User-Agent") }
             req.timeoutInterval = 8
             _ = try? await URLSession.shared.data(for: req)
@@ -176,17 +177,45 @@ enum YouTubeService {
         }
     }
 
-    /// 高速経路：VISIONOSクライアントでInnerTube playerを1回だけ叩く。
-    /// 直接URLが返り、署名解読もplayer.js取得も不要（2026-12実測 約1秒）。
-    /// YouTubeKit経路はwatchページ＋player.js解読で数秒かかるためフォールバック専用。
+    /// 高速経路：複数クライアントを並行で競わせ、最初に「検証済み」URLを
+    /// 返したものを使う。単一クライアント依存だとLOGIN_REQUIRED等で
+    /// YouTubeKit（数秒）に落ちるため。
+    /// 実測（2026-12-15）: VISIONOS/IOS/ANDROIDは直接URL取得可。
+    /// ANDROID_VRは約1.2MB先で403になる罠があるため使わない。
+    /// 検証は1.5MB付近（ファイル長の半分まで）のRange取得で行い、
+    /// 「途中から403」型のURLを選ばないことを保証する。
+    private struct ClientSpec {
+        let headerID: String
+        let version: String
+        let userAgent: String
+        let client: [String: Any]
+    }
     private static let visionUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-    private static func fetchChoicesDirect(videoID: String) async throws -> [StreamChoice] {
-        var client: [String: Any] = [
+    private static let clientSpecs: [ClientSpec] = [
+        ClientSpec(headerID: "101", version: "1.02", userAgent: visionUA, client: [
             "clientName": "VISIONOS", "clientVersion": "1.02",
             "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
             "osName": "visionOS", "osVersion": "26.5.23O471",
-            "hl": "ja", "gl": "JP", "userAgent": visionUA,
-        ]
+        ]),
+        ClientSpec(headerID: "5", version: "20.10.4",
+                   userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+                   client: [
+            "clientName": "IOS", "clientVersion": "20.10.4",
+            "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+            "osName": "iOS", "osVersion": "18.3.2.22D82",
+        ]),
+        ClientSpec(headerID: "3", version: "20.10.38",
+                   userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                   client: [
+            "clientName": "ANDROID", "clientVersion": "20.10.38",
+            "osName": "Android", "osVersion": "14", "androidSdkVersion": 34,
+        ]),
+    ]
+
+    private static func fetchChoicesDirect(videoID: String,
+                                           spec: ClientSpec) async throws -> [StreamChoice] {
+        var client = spec.client
+        client["hl"] = "ja"; client["gl"] = "JP"; client["userAgent"] = spec.userAgent
         if let visitor = UserDefaults.standard.string(forKey: "ytVisitorData") {
             client["visitorData"] = visitor
         }
@@ -197,11 +226,11 @@ enum YouTubeService {
         var request = URLRequest(url: URL(string:
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 10
+        request.timeoutInterval = 5
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("101", forHTTPHeaderField: "X-Youtube-Client-Name")
-        request.setValue("1.02", forHTTPHeaderField: "X-Youtube-Client-Version")
-        request.setValue(visionUA, forHTTPHeaderField: "User-Agent")
+        request.setValue(spec.headerID, forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue(spec.version, forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue(spec.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("https://www.youtube.com/tv", forHTTPHeaderField: "Referer")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -228,7 +257,8 @@ enum YouTubeService {
                 label: "\(isOpus ? "Opus" : "AAC") 約\(Int(kbps.rounded()))kbps",
                 kbps: kbps, isOpus: isOpus,
                 fileExtension: isOpus ? "webm" : "m4a",
-                userAgent: visionUA))
+                userAgent: spec.userAgent,
+                contentLength: Int64(f["contentLength"] as? String ?? "") ?? 0))
         }
         guard status == "OK", !choices.isEmpty else {
             throw NSError(domain: "MyMusic", code: 6,
@@ -237,10 +267,52 @@ enum YouTubeService {
         return choices
     }
 
-    private static func fetchChoices(videoID: String) async throws -> [StreamChoice] {
-        if let direct = try? await fetchChoicesDirect(videoID: videoID) {
-            return direct
+    /// URLが本当に取れるか、1.5MB付近（短い曲はファイル長の半分）の
+    /// Range 1KBで検証する。先頭だけ取れて途中403のURLを弾く。
+    private static func verify(_ choices: [StreamChoice]) async -> Bool {
+        let probe = choices.filter { !$0.isOpus }.max(by: { $0.kbps < $1.kbps })
+            ?? choices.max(by: { qualityScore($0) < qualityScore($1) })
+        guard let probe else { return false }
+        var offset: Int64 = 1_500_000
+        if probe.contentLength > 0 {
+            offset = min(offset, max(0, probe.contentLength / 2))
         }
+        var req = URLRequest(url: probe.url)
+        req.setValue("bytes=\(offset)-\(offset + 1023)", forHTTPHeaderField: "Range")
+        if let ua = probe.userAgent { req.setValue(ua, forHTTPHeaderField: "User-Agent") }
+        req.timeoutInterval = 4
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            return (code == 206 || code == 200) && !data.isEmpty
+        } catch {
+            return false
+        }
+    }
+
+    private static func fetchChoices(videoID: String) async throws -> [StreamChoice] {
+        // 3クライアント並行レース：最初に検証を通ったものを採用し他はキャンセル
+        let raced: [StreamChoice]? = await withTaskGroup(
+            of: [StreamChoice]?.self
+        ) { group in
+            for spec in clientSpecs {
+                group.addTask {
+                    guard let choices = try? await fetchChoicesDirect(
+                        videoID: videoID, spec: spec),
+                          await verify(choices) else { return nil }
+                    return choices
+                }
+            }
+            for await result in group {
+                if let result {
+                    group.cancelAll()
+                    return result
+                }
+            }
+            return nil
+        }
+        if let raced { return raced }
+        // 全滅時のみYouTubeKit（遅いが確実な経路）
         let streams = try await YouTube(videoID: videoID).streams
         let choices = streams.filterAudioOnly().map { choice(from: $0) }
         guard !choices.isEmpty else {

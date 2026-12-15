@@ -31,6 +31,10 @@ struct NowPlayingView: View {
                         if let error = player.streamError {
                             Text(error).font(.system(size: 13)).foregroundStyle(.red)
                         }
+                        if let error = pipeline.errorMessage {
+                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                        }
                         lyricsCard(track)
                     }
                     .padding(.horizontal, 24)
@@ -52,9 +56,11 @@ struct NowPlayingView: View {
             ImportConfirmView(pipeline: pipeline)
                 .environmentObject(library)
         }
-        .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
-            if newValue != nil && !pipeline.isBusy { showImportConfirm = true }
+        .onChange(of: pipeline.confirmToken) { _, _ in
+            if pipeline.pendingTrack != nil { showImportConfirm = true }
         }
+        .onAppear { pipeline.playerSheetOpen = true }
+        .onDisappear { pipeline.playerSheetOpen = false }
         .fullScreenCover(isPresented: $showLyricsFull) {
             if let track = player.current {
                 LyricsFullView(track: track, palette: library.palette(for: track))
@@ -109,7 +115,7 @@ struct NowPlayingView: View {
                 if track.isStreaming { Task { await importStreaming(track) } }
                 else { library.toggleLike(track) }
             } label: {
-                    Label(track.liked ? "お気に入りから外す" : "お気に入りに追加", systemImage: "heart")
+                    Label(track.isStreaming ? "ライブラリに追加（取り込み）" : (track.liked ? "お気に入りから外す" : "お気に入りに追加"), systemImage: track.isStreaming ? "arrow.down.circle" : "heart")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -180,7 +186,10 @@ struct NowPlayingView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button { library.toggleLike(track) } label: {
+            Button {
+                if track.isStreaming { Task { await importStreaming(track) } }
+                else { library.toggleLike(track) }
+            } label: {
                 ZStack {
                     Circle()
                         .fill((!track.isStreaming && track.liked) ? Theme.green : Color.clear)

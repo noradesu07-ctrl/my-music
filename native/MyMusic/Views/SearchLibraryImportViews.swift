@@ -15,7 +15,6 @@ struct SearchView: View {
     @State private var searchingOnline = false
     @State private var onlineError: String? = nil
     @State private var searchedQuery = ""
-    @State private var showImportConfirm = false
     @State private var searchCache: [String: [UnifiedSearch.Result]] = [:]
 
     private var recents: [String] {
@@ -107,13 +106,6 @@ struct SearchView: View {
             .background(ScreenBackground())
             .navigationBarHidden(true)
             .task(id: query) { await searchOnline() }
-            .sheet(isPresented: $showImportConfirm) {
-                ImportConfirmView(pipeline: pipeline)
-                    .environmentObject(library)
-            }
-            .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
-                if newValue != nil && !pipeline.isBusy { showImportConfirm = true }
-            }
         }
     }
 
@@ -288,14 +280,18 @@ struct SearchView: View {
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
-        for result in results.prefix(10) {
+        // 先読みしすぎるとタップした曲と通信を取り合って逆に遅くなる。
+        // 上位3曲だけ、QobuzはFLACバッジ付き（実在確定）の曲だけ。
+        for result in results.prefix(3) {
             let t = result.track
             if let videoID = t.streamVideoID {
                 YouTubeService.prefetch(videoID: videoID)
             }
-            QobuzService.shared.prefetch(title: t.title, artist: t.artist,
-                                         album: t.album, duration: t.duration,
-                                         qobuzID: t.qobuzTrackID)
+            if result.badges.contains("FLAC") {
+                QobuzService.shared.prefetch(title: t.title, artist: t.artist,
+                                             album: t.album, duration: t.duration,
+                                             qobuzID: t.qobuzTrackID)
+            }
         }
     }
 
@@ -601,11 +597,6 @@ struct ImportView: View {
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showPicker = false
     @State private var youtubeURL = ""
-    // Boolだと「別タブで自動表示を試みて失敗し、trueのまま残る」と
-    // ボタンを押しても true→true で何も起きなくなるため、毎回新しいIDで出す
-    @State private var confirmPresentation: ConfirmPresentation? = nil
-
-    struct ConfirmPresentation: Identifiable { let id = UUID() }
 
     var body: some View {
         NavigationStack {
@@ -675,7 +666,7 @@ struct ImportView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
                     if pipeline.pendingTrack != nil && !pipeline.isBusy {
-                        Button { confirmPresentation = ConfirmPresentation() } label: {
+                        Button { pipeline.requestConfirm() } label: {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
                                 Text("候補を選ぶ（ダウンロード済み）")
@@ -716,17 +707,10 @@ struct ImportView: View {
                     if !audio.isEmpty {
                         Task {
                             await pipeline.startFiles(audio, library: library)
-                            if pipeline.pendingTrack != nil { confirmPresentation = ConfirmPresentation() }
+                            pipeline.requestConfirm()
                         }
                     }
                 }
-            }
-            .sheet(item: $confirmPresentation) { _ in
-                ImportConfirmView(pipeline: pipeline)
-                    .environmentObject(library)
-            }
-            .onChange(of: pipeline.pendingTrack?.id) { _, newValue in
-                if newValue != nil && !pipeline.isBusy { confirmPresentation = ConfirmPresentation() }
             }
         }
     }
