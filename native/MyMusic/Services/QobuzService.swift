@@ -11,7 +11,7 @@ import WebKit
 final class QobuzService: ObservableObject {
     static let shared = QobuzService()
 
-    struct QTrack: Identifiable, Hashable {
+    struct QTrack: Identifiable, Hashable, Sendable {
         var id: String
         var title: String
         var artist: String
@@ -64,6 +64,7 @@ final class QobuzService: ObservableObject {
     private var record: Record
     private var matchCache: [String: String] = [:]   // 正規化キー -> qobuz track id
     private var streamCache: [String: (StreamInfo, Date)] = [:]
+    private var prefetching: Set<String> = []
 
     private static let base = "https://api.zarz.moe/v2"
     private static let appVersion = "qobuz-web@1.2.21"
@@ -78,6 +79,8 @@ final class QobuzService: ObservableObject {
         } else {
             record = Record(installID: Self.randomHex(16))
         }
+        matchCache = UserDefaults.standard.dictionary(forKey: "qobuzMatchCache")
+            as? [String: String] ?? [:]
         refreshState()
     }
 
@@ -248,13 +251,27 @@ final class QobuzService: ObservableObject {
         var merged: [String: QTrack] = [:]
         var order: [String] = []
         var firstError: Error? = nil
-        for q in queries {
-            do {
-                for track in try await searchOnce(query: q, limit: max(limit, 20)) {
-                    if merged[track.id] == nil { order.append(track.id) }
-                    merged[track.id] = track
+        // 日本語版とローマ字版を並行検索（直列だと2往復分待つ）
+        let all: [[QTrack]] = await withTaskGroup(of: [QTrack].self) { group in
+            for q in queries {
+                group.addTask { @MainActor in
+                    (try? await self.searchOnce(query: q, limit: max(limit, 20))) ?? []
                 }
-            } catch { if firstError == nil { firstError = error } }
+            }
+            var out: [[QTrack]] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        for tracks in all {
+            for track in tracks {
+                if merged[track.id] == nil { order.append(track.id) }
+                merged[track.id] = track
+            }
+        }
+        if merged.isEmpty, queries.count > 0 {
+            // 並行検索が全滅したら1回だけ素で試してエラーを拾う
+            do { _ = try await searchOnce(query: queries[0], limit: limit) }
+            catch { firstError = error }
         }
         if merged.isEmpty, let firstError { throw firstError }
         return order.compactMap { merged[$0] }
@@ -322,6 +339,7 @@ final class QobuzService: ObservableObject {
         }
         guard let best, best.1 >= 60 else { return nil }
         matchCache[key] = best.0.id
+        UserDefaults.standard.set(matchCache, forKey: "qobuzMatchCache")
         return best.0
     }
 
@@ -413,6 +431,21 @@ final class QobuzService: ObservableObject {
         }
     }
 
+    /// 検索上位・次曲のQobuz解決を先読み（タップ時にキャッシュ済みにする）
+    func prefetch(title: String, artist: String, album: String,
+                  duration: Double, qobuzID: String? = nil) {
+        guard isActive else { return }
+        let key = qobuzID ?? (Self.normalize(title) + "|" + Self.normalize(artist))
+        guard !prefetching.contains(key) else { return }
+        prefetching.insert(key)
+        Task { @MainActor in
+            _ = await self.resolveForPlayback(title: title, artist: artist,
+                                              album: album, duration: duration,
+                                              qobuzID: qobuzID)
+            self.prefetching.remove(key)
+        }
+    }
+
     /// FLACを一時ファイルへダウンロード（取り込み用）。
     func downloadFLAC(trackID: String,
                       progress: @escaping @Sendable (Double) -> Void) async throws -> (url: URL, label: String) {
@@ -483,7 +516,7 @@ final class QobuzService: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
-        request.timeoutInterval = 20
+        request.timeoutInterval = 8
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }

@@ -15,6 +15,14 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var streamError: String? = nil
     @Published var streamQualityLabel: String = ""   // 例: Opus 約150kbps
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
+    @Published var timingLog: String = ""   // タップ→音までの内訳（設定画面に表示）
+    private var tapAt = Date()
+    private var timingParts: [String] = []
+    private var firstSoundRecorded = false
+    private func markTiming(_ label: String) {
+        timingParts.append(String(format: "%@ %.2fs", label, Date().timeIntervalSince(tapAt)))
+        timingLog = timingParts.joined(separator: " / ")
+    }
 
     var onPlay: ((Track) -> Void)? = nil
     private var player: AVAudioPlayer?
@@ -43,6 +51,7 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func start(_ track: Track) {
+        tapAt = Date(); timingParts = []; firstSoundRecorded = false
         current = track
         currentTime = 0
         duration = track.duration
@@ -74,9 +83,14 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         startTimer()
         // 次曲のストリームを先読みして曲送りを即時に
-        if let i = queue.firstIndex(of: track), i + 1 < queue.count,
-           let nextID = queue[i + 1].streamVideoID {
-            YouTubeService.prefetch(videoID: nextID)
+        if let i = queue.firstIndex(of: track), i + 1 < queue.count {
+            let next = queue[i + 1]
+            if let nextID = next.streamVideoID { YouTubeService.prefetch(videoID: nextID) }
+            if next.isStreaming {
+                QobuzService.shared.prefetch(title: next.title, artist: next.artist,
+                                             album: next.album, duration: next.duration,
+                                             qobuzID: next.qobuzTrackID)
+            }
         }
         if !track.isStreaming { onPlay?(track) }
         updateNowPlayingInfo()
@@ -113,20 +127,41 @@ final class PlayerManager: NSObject, ObservableObject {
                               userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
-            // 再生開始をQobuz待ちで遅らせない。先読み済みなら即FLAC、
-            // 間に合わなければYTMで鳴らし始めて、数秒以内にFLACが
-            // 用意できたら位置を保って切り替える（アップグレード）。
+            markTiming(primary != nil ? "YTM抽出" : "抽出")
+            // レース方式：Qobuzがタップから1.2秒以内に用意できればFLAC優先。
+            // 間に合わなければYTMで即鳴らし、後からFLACが来たら位置を保って
+            // 切り替える。以前はYTM抽出の「後」に最大3秒待っていたのが主犯。
             let qobuzOnly = track.qobuzTrackID != nil && track.streamVideoID == nil && directURL == nil
-            let qobuz = await Self.withTimeout(seconds: qobuzOnly ? 20 : 3) { await qobuzTask.value }
+            let remaining = qobuzOnly ? 20 : max(0.05, 1.2 - Date().timeIntervalSince(tapAt))
+            let qobuz = await Self.withTimeout(seconds: remaining) { await qobuzTask.value }
             guard !Task.isCancelled, current?.id == track.id else { return }
+            if qobuz != nil { markTiming("Qobuz解決") }
             var playedQobuz = false
             if let qobuz {
                 playedQobuz = true
                 streamQualityLabel = qobuz.label
-                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 3)
+                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 2)
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
-                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 3)
+                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 2)
+                // FLACアップグレード（開始を遅らせない）
+                Task { @MainActor [weak self] in
+                    guard let q = await qobuzTask.value, let self,
+                          self.current?.id == track.id, self.wantsPlay,
+                          Date().timeIntervalSince(self.tapAt) < 10 else { return }
+                    let pos = self.streamPlayer?.currentTime().seconds ?? 0
+                    guard pos.isFinite, pos < 10 else { return }
+                    self.markTiming("FLAC切替")
+                    self.streamQualityLabel = q.label
+                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 2)
+                    if pos > 0.3 {
+                        await self.streamPlayer?.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
+                    }
+                    _ = item
+                    self.startWatchdog(track: track, primary: primary, directURL: directURL,
+                                       playedQobuz: true)
+                    self.updateNowPlayingInfo()
+                }
             } else {
                 throw NSError(domain: "MyMusic", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした：\(QobuzService.shared.lastError.isEmpty ? "応答なし/タイムアウト" : QobuzService.shared.lastError)"])
@@ -163,7 +198,7 @@ final class PlayerManager: NSObject, ObservableObject {
             guard failed || !t.isFinite || t < 0.2 else { return }
             if playedQobuz, let url = primary?.url ?? directURL {
                 self.streamQualityLabel = primary?.label ?? ""
-                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 3)
+                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 2)
                 self.startWatchdog(track: track, primary: primary, directURL: directURL,
                                    playedQobuz: false)
                 return
@@ -175,7 +210,7 @@ final class PlayerManager: NSObject, ObservableObject {
                     guard self.current?.id == track.id, self.wantsPlay else { return }
                     self.streamQualityLabel = fresh.primary.label
                     self.playStreamItem(url: fresh.primary.url,
-                                        userAgent: fresh.primary.userAgent, forwardBuffer: 3)
+                                        userAgent: fresh.primary.userAgent, forwardBuffer: 2)
                     self.startWatchdog(track: track, primary: fresh.primary,
                                        directURL: nil, playedQobuz: false)
                     return
@@ -398,6 +433,10 @@ final class PlayerManager: NSObject, ObservableObject {
         if let streamPlayer {
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
+            if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {
+                firstSoundRecorded = true
+                markTiming("音開始")
+            }
             // YouTubeのm4aはAVPlayerが曲長を約2倍に申告することがある
             // （366日が10:48表示等）。既知の曲長がある場合はそちらを正とし、
             // 実終了時刻で次曲へ進める（長い無音の間を作らない）。

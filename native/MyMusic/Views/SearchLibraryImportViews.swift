@@ -289,9 +289,13 @@ struct SearchView: View {
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
         for result in results.prefix(5) {
-            if let videoID = result.track.streamVideoID {
+            let t = result.track
+            if let videoID = t.streamVideoID {
                 YouTubeService.prefetch(videoID: videoID)
             }
+            QobuzService.shared.prefetch(title: t.title, artist: t.artist,
+                                         album: t.album, duration: t.duration,
+                                         qobuzID: t.qobuzTrackID)
         }
     }
 
@@ -984,6 +988,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 // MARK: - 設定
 struct SettingsView: View {
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: PlayerManager
     @AppStorage("compressOnImport") private var compressOnImport = true
     @AppStorage("keepOriginalFile") private var keepOriginal = false
     @State private var compressing = false
@@ -999,6 +1004,15 @@ struct SettingsView: View {
                 compressionCard
                 QobuzSettingsCard()
                 backupCard
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("再生開始の計測")
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    Text(player.timingLog.isEmpty ? "まだ計測なし（曲を再生すると出る）" : player.timingLog)
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
