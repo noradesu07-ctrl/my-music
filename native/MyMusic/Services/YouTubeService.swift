@@ -135,6 +135,7 @@ enum YouTubeService {
         func task(_ id: String) -> Task<[StreamChoice], Error>? { inflight[id] }
         func setTask(_ id: String, _ task: Task<[StreamChoice], Error>) { inflight[id] = task }
         func clearTask(_ id: String) { inflight[id] = nil }
+        func remove(_ id: String) { entries[id] = nil; inflight[id] = nil }
     }
     private static let choiceCache = ChoiceCache()
 
@@ -262,6 +263,13 @@ enum YouTubeService {
             return (primary, fallback)
         }
         return (primary, nil)
+    }
+
+    /// 再生が止まった時の再試行用：キャッシュを捨てて新規URLを取り直す
+    static func freshPlaybackChoices(videoID: String) async throws
+        -> (primary: StreamChoice, fallback: StreamChoice?) {
+        await choiceCache.remove(videoID)
+        return try await playbackChoices(videoID: videoID)
     }
 
     /// 互換用：再生の第一候補URL

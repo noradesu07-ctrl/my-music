@@ -27,6 +27,8 @@ final class PlayerManager: NSObject, ObservableObject {
     /// ユーザーが再生したい状態。isPlaying表示はプレイヤー実状態から同期する
     private var wantsPlay = false
     private var statusObservation: NSKeyValueObservation?
+    private var watchdogTask: Task<Void, Never>?
+    private var streamRetryCount = 0
 
     override init() {
         super.init()
@@ -46,6 +48,8 @@ final class PlayerManager: NSObject, ObservableObject {
         duration = track.duration
         knownDuration = track.isStreaming ? track.duration : 0
         endedHandledFor = nil
+        streamRetryCount = 0
+        watchdogTask?.cancel(); watchdogTask = nil
         player?.stop()
         player = nil
         stopStream()
@@ -113,19 +117,23 @@ final class PlayerManager: NSObject, ObservableObject {
             // 間に合わなければYTMで鳴らし始めて、数秒以内にFLACが
             // 用意できたら位置を保って切り替える（アップグレード）。
             let qobuzOnly = track.qobuzTrackID != nil && track.streamVideoID == nil && directURL == nil
-            let qobuz = await Self.withTimeout(seconds: qobuzOnly ? 20 : 0.25) { await qobuzTask.value }
+            let qobuz = await Self.withTimeout(seconds: qobuzOnly ? 20 : 3) { await qobuzTask.value }
             guard !Task.isCancelled, current?.id == track.id else { return }
+            var playedQobuz = false
             if let qobuz {
+                playedQobuz = true
                 streamQualityLabel = qobuz.label
                 playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 3)
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
-                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1.5)
+                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 3)
             } else {
                 throw NSError(domain: "MyMusic", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした：\(QobuzService.shared.lastError.isEmpty ? "応答なし/タイムアウト" : QobuzService.shared.lastError)"])
             }
             if track.streamVideoID != nil { onPlay?(track) }
+            startWatchdog(track: track, primary: primary, directURL: directURL,
+                          playedQobuz: playedQobuz)
             syncPlaybackState()
             updateNowPlayingInfo()
             Task { await enrichStreamingTrack(track) }
@@ -135,6 +143,52 @@ final class PlayerManager: NSObject, ObservableObject {
             isPlaying = false
             wantsPlay = false
             streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
+        }
+    }
+
+
+    /// 0:00のまま止まる事故対策：2.5秒進まなければ別経路で再試行する。
+    /// Qobuzで止まればYTM AACへ、YTMで止まればキャッシュを捨てて
+    /// 新規URLを取り直す。それでも駄目ならエラーを表示する。
+    private func startWatchdog(track: Track, primary: YouTubeService.StreamChoice?,
+                               directURL: URL?, playedQobuz: Bool) {
+        watchdogTask?.cancel()
+        let item = streamPlayer?.currentItem
+        watchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !Task.isCancelled, self.current?.id == track.id,
+                  self.wantsPlay, self.streamPlayer?.currentItem === item else { return }
+            let t = self.streamPlayer?.currentTime().seconds ?? 0
+            let failed = item?.status == .failed
+            guard failed || !t.isFinite || t < 0.2 else { return }
+            if playedQobuz, let url = primary?.url ?? directURL {
+                self.streamQualityLabel = primary?.label ?? ""
+                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 3)
+                self.startWatchdog(track: track, primary: primary, directURL: directURL,
+                                   playedQobuz: false)
+                return
+            }
+            if self.streamRetryCount < 1, let videoID = track.streamVideoID {
+                self.streamRetryCount += 1
+                do {
+                    let fresh = try await YouTubeService.freshPlaybackChoices(videoID: videoID)
+                    guard self.current?.id == track.id, self.wantsPlay else { return }
+                    self.streamQualityLabel = fresh.primary.label
+                    self.playStreamItem(url: fresh.primary.url,
+                                        userAgent: fresh.primary.userAgent, forwardBuffer: 3)
+                    self.startWatchdog(track: track, primary: fresh.primary,
+                                       directURL: nil, playedQobuz: false)
+                    return
+                } catch {
+                    self.streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
+                }
+            } else {
+                let detail = item?.error?.localizedDescription ?? "再生が開始しませんでした"
+                self.streamError = "ストリーミング再生に失敗しました：\(detail)"
+            }
+            self.isBuffering = false
+            self.isPlaying = false
+            self.wantsPlay = false
         }
     }
 
@@ -260,6 +314,7 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func stopStream() {
+        watchdogTask?.cancel(); watchdogTask = nil
         streamTask?.cancel()
         streamTask = nil
         streamPlayer?.pause()
