@@ -13,6 +13,7 @@ enum UnifiedSearch {
         var id: String
         var track: Track
         var qobuz: QobuzService.QTrack?
+        var apple: MetadataCandidate? = nil
         var score: Double
         var badges: [String] {
             var b: [String] = []
@@ -55,7 +56,14 @@ enum UnifiedSearch {
             track.artist = apple.artist
             if !apple.album.isEmpty { track.album = apple.album }
             if apple.duration > 0 { track.duration = apple.duration }
-            if let art = apple.artworkURL { track.artworkURLString = art.absoluteString }
+            // タグはiTunes JP検索結果そのまま持ち回す（取り込み時に再検索しない）
+            track.genre = apple.genre
+            track.year = apple.year
+            track.trackNumber = apple.trackNumber
+            track.itunesTrackID = apple.trackId
+            // ジャケットは高解像度側（YTM/Qobuz）を優先、無ければApple
+            if track.artworkURLString == nil || track.artworkURLString?.isEmpty == true,
+               let art = apple.artworkURL { track.artworkURLString = art.absoluteString }
             if let song { track.streamVideoID = song.videoID }
             if let q { track.qobuzTrackID = q.id }
             if track.streamVideoID == nil && track.qobuzTrackID == nil {
@@ -63,7 +71,7 @@ enum UnifiedSearch {
             } else {
                 track.streamURLString = nil
             }
-            results.append(Result(id: "apple-\(apple.trackId)", track: track, qobuz: q,
+            results.append(Result(id: "apple-\(apple.trackId)", track: track, qobuz: q, apple: apple,
                                   score: 1000 - Double(index) * 10))
         }
 
@@ -151,6 +159,7 @@ enum UnifiedSearch {
                       genre: apple.genre, year: apple.year,
                       trackNumber: apple.trackNumber, duration: apple.duration)
         t.artworkURLString = apple.artworkURL?.absoluteString
+        t.itunesTrackID = apple.trackId
         t.streamURLString = apple.previewURL?.absoluteString
         return t
     }

@@ -165,17 +165,32 @@ struct SearchView: View {
                 .buttonStyle(.plain)
                 .disabled(!network.isOnline)
                 .contextMenu {
-                    Button {
-                        Task {
-                            if let qobuz = result.qobuz {
-                                await pipeline.startQobuz(qobuz)
-                            } else if let videoID = result.track.streamVideoID {
-                                await pipeline.startYouTube(
-                                    urlString: "https://www.youtube.com/watch?v=\(videoID)",
-                                    known: result.track)
-                            }
+                    // 音源選択制：ある方だけ選べる。無い方は明示する
+                    if result.track.qobuzTrackID != nil {
+                        Button {
+                            Task { await pipeline.startStreaming(result.track, source: .qobuz) }
+                        } label: {
+                            Label(QobuzService.shared.inCooldown
+                                  ? "Qobuz FLACで保存（制限中）"
+                                  : "Qobuz FLACで保存",
+                                  systemImage: "arrow.down.circle")
                         }
-                    } label: { Label("ライブラリに追加（取り込み）", systemImage: "arrow.down.circle") }
+                    } else {
+                        Button {} label: {
+                            Label("Qobuz：この曲にはありません", systemImage: "xmark.circle")
+                        }.disabled(true)
+                    }
+                    if result.track.streamVideoID != nil {
+                        Button {
+                            Task { await pipeline.startStreaming(result.track, source: .youtubeMusic) }
+                        } label: {
+                            Label("YouTube Musicで保存", systemImage: "arrow.down.circle")
+                        }
+                    } else {
+                        Button {} label: {
+                            Label("YouTube Music：この曲にはありません", systemImage: "xmark.circle")
+                        }.disabled(true)
+                    }
                 }
             }
             if network.isOnline && unified.isEmpty && !previewCandidates.isEmpty {
@@ -280,9 +295,10 @@ struct SearchView: View {
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
-        // 先読みしすぎるとタップした曲と通信を取り合って逆に遅くなる。
-        // 上位3曲だけ、QobuzはFLACバッジ付き（実在確定）の曲だけ。
-        for result in results.prefix(3) {
+        // 先読みしすぎるとタップした曲と通信を取り合う＋Qobuzの
+        // ダウンロード枠を食って429になる。上位1曲だけ、
+        // QobuzはFLACバッジ付き（実在確定）の曲だけ。
+        for result in results.prefix(1) {
             let t = result.track
             if let videoID = t.streamVideoID {
                 YouTubeService.prefetch(videoID: videoID)

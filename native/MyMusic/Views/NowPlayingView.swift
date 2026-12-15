@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @State private var showEdit = false
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
+    @State private var showSourceChoice = false
 
     var body: some View {
         ZStack {
@@ -55,6 +56,28 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showImportConfirm) {
             ImportConfirmView(pipeline: pipeline)
                 .environmentObject(library)
+        }
+        .confirmationDialog("保存する音源を選んで", isPresented: $showSourceChoice,
+                            titleVisibility: .visible) {
+            if let track = player.current {
+                if track.qobuzTrackID != nil {
+                    Button(QobuzService.shared.inCooldown
+                           ? "Qobuz FLAC（制限中・少し待ってね）"
+                           : "Qobuz FLAC（ロスレス）") {
+                        Task { await pipeline.startStreaming(track, source: .qobuz) }
+                    }
+                }
+                if track.streamVideoID != nil {
+                    Button("YouTube Music") {
+                        Task { await pipeline.startStreaming(track, source: .youtubeMusic) }
+                    }
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            if let track = player.current {
+                Text(sourceAvailabilityText(track))
+            }
         }
         .onChange(of: pipeline.confirmToken) { _, _ in
             if pipeline.pendingTrack != nil { showImportConfirm = true }
@@ -112,7 +135,7 @@ struct NowPlayingView: View {
                     }
                 } label: { Label("プレイリストに追加", systemImage: "text.badge.plus") }
                 Button {
-                if track.isStreaming { Task { await importStreaming(track) } }
+                if track.isStreaming { importStreaming(track) }
                 else { library.toggleLike(track) }
             } label: {
                     Label(track.isStreaming ? "ライブラリに追加（取り込み）" : (track.liked ? "お気に入りから外す" : "お気に入りに追加"), systemImage: track.isStreaming ? "arrow.down.circle" : "heart")
@@ -138,7 +161,7 @@ struct NowPlayingView: View {
             }
             if track.qobuzTrackID != nil || track.streamVideoID != nil {
                 Button {
-                    Task { await importStreaming(track) }
+                    importStreaming(track)
                 } label: {
                     HStack {
                         if pipeline.isBusy { ProgressView().tint(.black) }
@@ -161,16 +184,19 @@ struct NowPlayingView: View {
         }
     }
 
-    private func importStreaming(_ track: Track) async {
-        if let qid = track.qobuzTrackID {
-            await pipeline.startQobuz(QobuzService.QTrack(
-                id: qid, title: track.title, artist: track.artist, album: track.album,
-                duration: track.duration,
-                artworkURL: track.artworkURLString.flatMap(URL.init(string:))))
-        } else if let videoID = track.streamVideoID {
-            await pipeline.startYouTube(
-                urlString: "https://www.youtube.com/watch?v=\(videoID)", known: track)
-        }
+    /// 追加時は必ず音源を選ばせる（両方あれば選択、片方だけなら
+    /// 無い方をメッセージで明示してある方だけ選べる）
+    private func importStreaming(_ track: Track) {
+        showSourceChoice = true
+    }
+
+    private func sourceAvailabilityText(_ track: Track) -> String {
+        let qobuz = track.qobuzTrackID != nil
+            ? (QobuzService.shared.inCooldown ? "Qobuz：制限中" : "Qobuz：あり")
+            : "Qobuz：この曲にはありません"
+        let ytm = track.streamVideoID != nil
+            ? "YouTube Music：あり" : "YouTube Music：この曲にはありません"
+        return "\(qobuz) / \(ytm)"
     }
 
     private func titleRow(_ track: Track) -> some View {
@@ -187,7 +213,7 @@ struct NowPlayingView: View {
             }
             Spacer()
             Button {
-                if track.isStreaming { Task { await importStreaming(track) } }
+                if track.isStreaming { importStreaming(track) }
                 else { library.toggleLike(track) }
             } label: {
                 ZStack {

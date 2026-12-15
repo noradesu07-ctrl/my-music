@@ -51,15 +51,54 @@ final class ImportPipeline: ObservableObject {
     private var embeddedArtwork: Data? = nil
     private var presetArtworkURL: URL? = nil
     private var pendingVideoID: String? = nil
+    private var presetCandidateID: Int? = nil
     private var analysisFrames: [AudioFrame] = []
     private var autoTrimStart: Double = 0
     private var autoLyricsShift: Double = 0
 
     var isBusy: Bool { step != .idle && step != .done }
 
+    enum ImportSource {
+        case qobuz, youtubeMusic
+    }
+
+    /// ライブラリ追加時の音源選択。両方ある曲はユーザーが選んだ方だけで保存し、
+    /// 勝手に別音源へ逃がさない（429等で失敗したら理由を表示する）。
+    func startStreaming(_ track: Track, source: ImportSource) async {
+        switch source {
+        case .qobuz:
+            guard let qid = track.qobuzTrackID else {
+                errorMessage = "この曲はQobuzにありません。YouTube Musicで保存してね"
+                return
+            }
+            await startQobuz(QobuzService.QTrack(
+                id: qid, title: track.title, artist: track.artist, album: track.album,
+                duration: track.duration,
+                artworkURL: track.artworkURLString.flatMap(URL.init(string:))),
+                known: track)
+        case .youtubeMusic:
+            guard let videoID = track.streamVideoID else {
+                errorMessage = "この曲はYouTube Musicにありません。Qobuzで保存してね"
+                return
+            }
+            await startYouTube(urlString: "https://www.youtube.com/watch?v=\(videoID)",
+                               known: track, useQobuz: false)
+        }
+    }
+
+    /// iTunes JP検索候補をTrackから復元（タグ再検索なしで持ち回す）
+    private func presetCandidate(from track: Track?) -> MetadataCandidate? {
+        guard let track, let id = track.itunesTrackID else { return nil }
+        return MetadataCandidate(
+            trackId: id, title: track.title, artist: track.artist,
+            album: track.album, genre: track.genre, year: track.year,
+            trackNumber: track.trackNumber, duration: track.duration,
+            artworkURL: nil)
+    }
+
     /// YouTubeリンク取り込み（バックグラウンドダウンロード対応。
     /// 画面を離れても続き、候補選択の準備ができたら通知する）
-    func startYouTube(urlString: String, known: Track? = nil) async {
+    func startYouTube(urlString: String, known: Track? = nil, useQobuz: Bool = false) async {
         errorMessage = nil
         guard let videoID = YouTubeService.videoID(from: urlString) else {
             errorMessage = "YouTubeのリンクとして読み取れませんでした"
@@ -87,9 +126,9 @@ final class ImportPipeline: ObservableObject {
             async let lyricsTask = YouTubeMusicService.fetchLyrics(videoID: videoID)
             async let infoTask: YouTubeService.VideoInfo? =
                 known == nil ? (try? await YouTubeService.fetchInfo(videoID: videoID)) : nil
-            // QobuzにあればFLACを優先（失敗したらYouTube音源へ）
+            // 音源選択でQobuzが選ばれた場合のみFLACを使う
             var qobuzDownload: (url: URL, qualityLabel: String)? = nil
-            if let known, QobuzService.shared.isActive,
+            if useQobuz, let known, QobuzService.shared.isActive,
                let matched = await QobuzService.shared.match(
                    title: known.title, artist: known.artist,
                    album: known.album, duration: known.duration) {
@@ -131,12 +170,15 @@ final class ImportPipeline: ObservableObject {
                 ytmLyrics.flatMap { $0.isEmpty ? nil : ($0.synced, $0.plain, $0.source) }
             await prepare(fileURL: fileURL, title: title, artist: artist, album: album,
                           sourceURL: urlString, presetLyrics: preset,
-                          year: details?.year,
-                          artworkURL: details?.artworkURL
-                              ?? known?.artworkURLString.flatMap(URL.init(string:)),
+                          year: known?.year ?? details?.year,
+                          artworkURL: known?.artworkURLString.flatMap(URL.init(string:))
+                              ?? details?.artworkURL,
                           videoID: videoID,
                           usePresetTags: known != nil || details != nil,
-                          skipAutoTrim: qobuzDownload != nil)
+                          skipAutoTrim: qobuzDownload != nil,
+                          genre: known?.genre ?? "",
+                          trackNumber: known?.trackNumber,
+                          presetCandidate: presetCandidate(from: known))
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
@@ -146,16 +188,20 @@ final class ImportPipeline: ObservableObject {
         }
     }
 
-    /// Qobuz単独曲の取り込み（検索のQobuzセクションから）
-    func startQobuz(_ qTrack: QobuzService.QTrack) async {
+    /// Qobuz取り込み（音源選択でQobuzが選ばれた曲）。
+    /// knownがあればタグはiTunes JP検索表記そのまま使う。
+    func startQobuz(_ qTrack: QobuzService.QTrack, known: Track? = nil) async {
         errorMessage = nil
         ImportNotifications.requestPermission()
         step = .downloading
         progress = 0
+        let title = known?.title ?? qTrack.title
+        let artist = known?.artist ?? qTrack.artist
+        let album = known?.album.isEmpty == false ? known!.album : qTrack.album
         do {
             async let lyricsTask = LyricsService.fetch(
-                title: qTrack.title, artist: qTrack.artist,
-                album: qTrack.album, duration: qTrack.duration) { _ in }
+                title: title, artist: artist,
+                album: album, duration: qTrack.duration) { _ in }
             let downloaded = try await QobuzService.shared.downloadFLAC(
                 trackID: qTrack.id) { [weak self] p in
                 Task { @MainActor in self?.progress = p }
@@ -164,12 +210,17 @@ final class ImportPipeline: ObservableObject {
             let lyrics = await lyricsTask
             let preset: (synced: [LyricLine], plain: String, source: String)? =
                 lyrics.isEmpty ? nil : (lyrics.synced, lyrics.plain, lyrics.source)
-            await prepare(fileURL: downloaded.url, title: qTrack.title,
-                          artist: qTrack.artist, album: qTrack.album,
+            await prepare(fileURL: downloaded.url, title: title,
+                          artist: artist, album: album,
                           sourceURL: "https://open.qobuz.com/track/\(qTrack.id)",
                           presetLyrics: preset,
-                          artworkURL: qTrack.artworkURL,
-                          usePresetTags: true, skipAutoTrim: true)
+                          year: known?.year,
+                          artworkURL: known?.artworkURLString.flatMap(URL.init(string:))
+                              ?? qTrack.artworkURL,
+                          usePresetTags: true, skipAutoTrim: true,
+                          genre: known?.genre ?? "",
+                          trackNumber: known?.trackNumber,
+                          presetCandidate: presetCandidate(from: known))
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
@@ -308,7 +359,9 @@ final class ImportPipeline: ObservableObject {
                          sourceURL: String?,
                          presetLyrics: (synced: [LyricLine], plain: String, source: String)? = nil,
                          year: Int? = nil, artworkURL: URL? = nil,
-                         videoID: String? = nil, usePresetTags: Bool = false, skipAutoTrim: Bool = false) async {
+                         videoID: String? = nil, usePresetTags: Bool = false, skipAutoTrim: Bool = false,
+                         genre: String = "", trackNumber: Int? = nil,
+                         presetCandidate: MetadataCandidate? = nil) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -324,24 +377,38 @@ final class ImportPipeline: ObservableObject {
         pendingFileURL = fileURL
         pendingVideoID = videoID
         presetArtworkURL = artworkURL
+        presetCandidateID = presetCandidate?.trackId
         track.year = year
+        track.genre = genre
+        track.trackNumber = trackNumber
+        track.artworkURLString = artworkURL?.absoluteString
+        if let presetCandidate { track.itunesTrackID = presetCandidate.trackId }
 
         // 候補検索と歌詞取得を並行（解析はファイル確定後）
         step = .searchingCandidates
-        async let candidatesTask = MetadataService.search(title: title, artist: artist)
+        // iTunes JP候補が持ち回されている場合は再検索しない
+        // （別盤タグの混入防止＋高速化）。候補はその1件だけ表示する
+        let searchTask: Task<[MetadataCandidate], Never>? = presetCandidate == nil
+            ? Task { (try? await MetadataService.search(title: title, artist: artist)) ?? [] }
+            : nil
         async let lyricsTask: FetchedLyrics? = presetLyrics == nil
             ? LyricsService.fetch(title: title, artist: artist, album: album,
                                   duration: track.duration) { _ in }
             : nil
         async let analysisTask = AudioTools.analyze(url: fileURL)
-        candidates = (try? await candidatesTask) ?? []
+        if let presetCandidate {
+            candidates = [presetCandidate]
+        } else {
+            candidates = await searchTask?.value ?? []
+        }
         var candidateDuration: Double = 0
         if let best = MetadataService.best(from: candidates, title: title,
                                            artist: artist, duration: track.duration) {
             candidateDuration = best.duration
             if usePresetTags {
-                // YouTube Music公式タグをそのまま保持。候補は選び直し用に残すだけ。
-                // 年・ジャンル・トラック番号だけ公式に無ければ候補から補う
+                // 検索結果（iTunes JP表記）のタグをそのまま保持。
+                // 年・ジャンル・トラック番号だけ無ければ候補から補う
+                selectedCandidateID = best.trackId
                 if track.year == nil { track.year = best.year }
                 if track.genre.isEmpty { track.genre = best.genre }
                 if track.trackNumber == nil { track.trackNumber = best.trackNumber }
@@ -503,14 +570,17 @@ final class ImportPipeline: ObservableObject {
         track.fileName = dest.lastPathComponent
 
         step = .tagging
-        // ジャケット保存（選択候補 → 埋め込み の順）
+        // ジャケット保存。持ち回し候補のままなら高解像度側（preset）を優先し、
+        // 候補を選び直した場合はその候補のジャケットを使う
         var artworkData: Data? = nil
-        if let candidate = candidates.first(where: { $0.trackId == selectedCandidateID }),
-           let artURL = candidate.artworkURL {
+        let candidateArtURL = candidates
+            .first(where: { $0.trackId == selectedCandidateID })?.artworkURL
+        let artURLs: [URL] = (selectedCandidateID != nil
+                              && selectedCandidateID != presetCandidateID)
+            ? [candidateArtURL, presetArtworkURL].compactMap { $0 }
+            : [presetArtworkURL, candidateArtURL].compactMap { $0 }
+        for artURL in artURLs where artworkData == nil {
             artworkData = await MetadataService.downloadArtwork(artURL)
-        }
-        if artworkData == nil, let presetArtworkURL {
-            artworkData = await MetadataService.downloadArtwork(presetArtworkURL)
         }
         if artworkData == nil { artworkData = embeddedArtwork }
         if let artworkData {
@@ -590,6 +660,7 @@ final class ImportPipeline: ObservableObject {
         queueRemaining = 0
         embeddedArtwork = nil
         presetArtworkURL = nil
+        presetCandidateID = nil
         pendingVideoID = nil
     }
 }

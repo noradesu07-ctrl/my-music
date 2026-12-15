@@ -34,13 +34,20 @@ final class QobuzService: ObservableObject {
     }
 
     enum QError: LocalizedError {
-        case notVerified, notFound, http(Int, String)
+        case notVerified, notFound, http(Int, String), rateLimited(Date)
         var errorDescription: String? {
             switch self {
             case .notVerified: return "Qobuzの認証が必要です"
             case .notFound: return "Qobuzで見つかりませんでした"
             case .http(let code, let msg): return "Qobuzエラー HTTP \(code) \(msg)"
+            case .rateLimited(let until):
+                let mins = max(1, Int(ceil(until.timeIntervalSinceNow / 60)))
+                return "Qobuzが混み合って制限中です（あと約\(mins)分）。YouTube Musicで保存するか、少し待ってね"
             }
+        }
+        var isRateLimited: Bool {
+            if case .rateLimited = self { return true }
+            return false
         }
     }
 
@@ -51,6 +58,10 @@ final class QobuzService: ObservableObject {
     @Published private(set) var expiresAt: Date? = nil
     @Published var statusText = ""
     @Published private(set) var lastError = ""
+    /// 429クールダウン期限（永続化）。期限内はブローカーの
+    /// ダウンロード枠を一切叩かない（繰り返すと制限が延びるため）
+    @Published private(set) var cooldownUntil: Date? = nil
+    var inCooldown: Bool { cooldownUntil.map { Date() < $0 } ?? false }
 
     var isActive: Bool { enabled && verified }
 
@@ -65,6 +76,8 @@ final class QobuzService: ObservableObject {
     private var matchCache: [String: String] = [:]   // 正規化キー -> qobuz track id
     private var streamCache: [String: (StreamInfo, Date)] = [:]
     private var prefetching: Set<String> = []
+    private var streamTasks: [String: Task<StreamInfo, Error>] = [:]
+    private var resolveTasks: [String: Task<StreamInfo?, Never>] = [:]
 
     private static let base = "https://api.zarz.moe/v2"
     private static let appVersion = "qobuz-web@1.2.21"
@@ -81,6 +94,10 @@ final class QobuzService: ObservableObject {
         }
         matchCache = UserDefaults.standard.dictionary(forKey: "qobuzMatchCache")
             as? [String: String] ?? [:]
+        let savedCooldown = UserDefaults.standard.double(forKey: "qobuzCooldownUntil")
+        if savedCooldown > Date().timeIntervalSince1970 {
+            cooldownUntil = Date(timeIntervalSince1970: savedCooldown)
+        }
         refreshState()
     }
 
@@ -210,6 +227,17 @@ final class QobuzService: ObservableObject {
                                                body: body, headers: headers)
         let object = Self.jsonObject(data)
         if (200...299).contains(code) { return object }
+        if code == 429 {
+            // 即止め：画質を落としての再試行等は制限を悪化させるだけ
+            let retry = (object["retry_after"] as? NSNumber)?.doubleValue
+                ?? (object["retryAfter"] as? NSNumber)?.doubleValue
+            let until = Date().addingTimeInterval(min(max(retry ?? 600, 60), 86400))
+            cooldownUntil = until
+            UserDefaults.standard.set(until.timeIntervalSince1970,
+                                      forKey: "qobuzCooldownUntil")
+            statusText = QError.rateLimited(until).localizedDescription
+            throw QError.rateLimited(until)
+        }
         let errorCode = (object["code"] as? String ?? "").uppercased()
         if (code == 401 && errorCode == "SESSION_INVALID")
             || (code == 428 && errorCode == "VERIFY_REQUIRED") {
@@ -347,6 +375,24 @@ final class QobuzService: ObservableObject {
         if let cached = streamCache[trackID], cached.1 > Date() {
             return cached.0
         }
+        if inCooldown, let cooldownUntil { throw QError.rateLimited(cooldownUntil) }
+        // 先読みとタップが重なっても解決は1回だけ（合流）
+        if let task = streamTasks[trackID] { return try await task.value }
+        let task: Task<StreamInfo, Error> = Task { @MainActor in
+            try await self.fetchStream(trackID: trackID)
+        }
+        streamTasks[trackID] = task
+        do {
+            let info = try await task.value
+            streamTasks[trackID] = nil
+            return info
+        } catch {
+            streamTasks[trackID] = nil
+            throw error
+        }
+    }
+
+    private func fetchStream(trackID: String) async throws -> StreamInfo {
         let trackURL = "https://open.qobuz.com/track/\(trackID)"
         let ticketObject = try await signedRequest(method: "POST", path: "/tickets", payload: [
             "capability": "download_ticket",
@@ -370,7 +416,11 @@ final class QobuzService: ObservableObject {
                     "url": trackURL,
                 ], extraHeaders: ["X-Zarz-Ticket": useTicket])
                 break
-            } catch { lastFailure = error; if index == 3 { throw error } }
+            } catch {
+                lastFailure = error
+                if let qe = error as? QError, qe.isRateLimited { throw error }
+                if index == 3 { throw error }
+            }
         }
         _ = lastFailure
         let nested = payload["data"] as? [String: Any]
@@ -410,7 +460,21 @@ final class QobuzService: ObservableObject {
     /// 再生用：マッチ→ストリームをまとめて。失敗はnil（YTMへフォールバック）。
     func resolveForPlayback(title: String, artist: String, album: String,
                             duration: Double, qobuzID: String? = nil) async -> StreamInfo? {
-        guard isActive else { return nil }
+        guard isActive, !inCooldown else { return nil }
+        let joinKey = qobuzID ?? (Self.normalize(title) + "|" + Self.normalize(artist))
+        if let task = resolveTasks[joinKey] { return await task.value }
+        let task: Task<StreamInfo?, Never> = Task { @MainActor in
+            await self.resolveUnjoined(title: title, artist: artist, album: album,
+                                       duration: duration, qobuzID: qobuzID)
+        }
+        resolveTasks[joinKey] = task
+        let result = await task.value
+        resolveTasks[joinKey] = nil
+        return result
+    }
+
+    private func resolveUnjoined(title: String, artist: String, album: String,
+                                 duration: Double, qobuzID: String?) async -> StreamInfo? {
         do {
             if let qobuzID {
                 return try await stream(trackID: qobuzID)
@@ -434,14 +498,21 @@ final class QobuzService: ObservableObject {
     /// 検索上位・次曲のQobuz解決を先読み（タップ時にキャッシュ済みにする）
     func prefetch(title: String, artist: String, album: String,
                   duration: Double, qobuzID: String? = nil) {
-        guard isActive else { return }
+        guard isActive, !inCooldown else { return }
         let key = qobuzID ?? (Self.normalize(title) + "|" + Self.normalize(artist))
         guard !prefetching.contains(key) else { return }
         prefetching.insert(key)
         Task { @MainActor in
-            _ = await self.resolveForPlayback(title: title, artist: artist,
-                                              album: album, duration: duration,
-                                              qobuzID: qobuzID)
+            if let info = await self.resolveForPlayback(
+                title: title, artist: artist, album: album,
+                duration: duration, qobuzID: qobuzID) {
+                // 先頭64KBを温めてCDN初回バイトをタップ前に済ませる
+                var req = URLRequest(url: info.url)
+                req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+                req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                req.timeoutInterval = 8
+                _ = try? await URLSession.shared.data(for: req)
+            }
             self.prefetching.remove(key)
         }
     }
@@ -736,6 +807,10 @@ struct QobuzSettingsCard: View {
                  ? "YouTube Musicの曲も、QobuzにあればFLACで鳴らします。無ければ今まで通りです。"
                  : "最初に一度だけブラウザ確認（captcha）が必要です。")
                 .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            if service.inCooldown, let until = service.cooldownUntil {
+                Text("制限中：\(until.formatted(date: .omitted, time: .shortened))までQobuzは休止（再生・取り込みはYouTube Music側で）")
+                    .font(.system(size: 12)).foregroundStyle(.orange)
+            }
             if let expiry = service.expiresAt, service.verified {
                 Text("認証の期限：\(expiry.formatted(date: .abbreviated, time: .shortened))")
                     .font(.system(size: 12)).foregroundStyle(Theme.sub)

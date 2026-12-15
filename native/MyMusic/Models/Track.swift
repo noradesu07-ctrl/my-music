@@ -25,6 +25,7 @@ struct Track: Identifiable, Codable, Hashable {
     var streamURLString: String? = nil   // iTunes試聴等の直接URL
     var artworkURLString: String? = nil  // オンラインジャケットURL
     var qobuzTrackID: String? = nil      // Qobuzロスレス用
+    var itunesTrackID: Int? = nil        // iTunes JP検索候補（タグ持ち回し用）
     var isStreaming: Bool { streamVideoID != nil || streamURLString != nil || qobuzTrackID != nil }
     var sourceLabel: String {
         if qobuzTrackID != nil { return "Qobuzロスレス" }
@@ -46,7 +47,7 @@ struct Track: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, year, trackNumber, fileName, artworkFileName
         case duration, lyrics, plainLyrics, lyricOffset, liked, playCount, lastPlayedAt
-        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID
+        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID, itunesTrackID
     }
 
     init(id: UUID = UUID(), title: String, artist: String, album: String = "",
@@ -89,6 +90,7 @@ struct Track: Identifiable, Codable, Hashable {
         streamURLString = try c.decodeIfPresent(String.self, forKey: .streamURLString)
         artworkURLString = try c.decodeIfPresent(String.self, forKey: .artworkURLString)
         qobuzTrackID = try c.decodeIfPresent(String.self, forKey: .qobuzTrackID)
+        itunesTrackID = try c.decodeIfPresent(Int.self, forKey: .itunesTrackID)
     }
 }
 
