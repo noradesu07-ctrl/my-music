@@ -132,7 +132,7 @@ final class ImportPipeline: ObservableObject {
             async let infoTask: YouTubeService.VideoInfo? =
                 known == nil ? (try? await YouTubeService.fetchInfo(videoID: videoID)) : nil
             // 音源選択でQobuzが選ばれた場合のみFLACを使う
-            var qobuzDownload: (url: URL, qualityLabel: String, loudnessLUFS: Double?)? = nil
+            var qobuzDownload: (url: URL, qualityLabel: String)? = nil
             if useQobuz, let known, QobuzService.shared.isActive,
                let matched = await QobuzService.shared.match(
                    title: known.title, artist: known.artist,
@@ -141,13 +141,13 @@ final class ImportPipeline: ObservableObject {
                     trackID: matched.id, progress: { [weak self] p in
                         Task { @MainActor in self?.progress = p }
                     }) {
-                    qobuzDownload = (url: flac.url, qualityLabel: flac.label, loudnessLUFS: known?.loudnessLUFS)
+                    qobuzDownload = (url: flac.url, qualityLabel: flac.label)
                 }
                 if qobuzDownload != nil {
                     importQualityLabel = "Qobuz " + (qobuzDownload?.qualityLabel ?? "FLAC")
                 }
             }
-            let downloaded: (url: URL, qualityLabel: String, loudnessLUFS: Double?)
+            let downloaded: (url: URL, qualityLabel: String)
             if let qobuzDownload {
                 downloaded = qobuzDownload
             } else {
@@ -183,8 +183,7 @@ final class ImportPipeline: ObservableObject {
                           skipAutoTrim: qobuzDownload != nil,
                           genre: known?.genre ?? "",
                           trackNumber: known?.trackNumber,
-                          presetCandidate: presetCandidate(from: known),
-                          loudnessLUFS: downloaded.loudnessLUFS ?? known?.loudnessLUFS)
+                          presetCandidate: presetCandidate(from: known))
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
