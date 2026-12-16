@@ -45,8 +45,11 @@ final class ImportPipeline: ObservableObject {
     @Published var importQualityLabel: String = ""   // 例: AAC 128kbps
     @Published var compressionReport: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
-    /// ファイル取り込みでタグ情報・歌詞を読み込むか（falseなら高速読み込み）
+    /// ファイル取り込みの高速読み込みか（false=通常。高速でも埋め込み/選択済みの
+    /// ジャケット・タグ・歌詞は必ず取り込み、追加処理だけ省く）
     private var fileImportIncludeMetadata = true
+    private var selectedLyricsURLs: [URL] = []
+    private var fileImportTotalCount = 0
     private weak var library: LibraryStore? = nil
     private var originalTitle = ""
     private var originalArtist = ""
@@ -233,13 +236,16 @@ final class ImportPipeline: ObservableObject {
     }
 
     /// ファイル取り込み（複数可。候補選択はせず全曲直接登録。
-    /// includeMetadata=trueならPCで付けたタグ・ジャケット・歌詞を読み込み、
-    /// falseならそれらを読まずファイル名だけで高速に読み込む）
+    /// 埋め込み/選択済みのジャケット・タグ・歌詞はどちらの選択でも必ず取り込む。
+    /// includeMetadata=false（高速）では軽量化変換などの追加処理だけ省く）
     func startFiles(_ urls: [URL], library: LibraryStore,
-                    includeMetadata: Bool = true) async {
+                    includeMetadata: Bool = true,
+                    lyricsURLs: [URL] = []) async {
         errorMessage = nil
         self.library = library
         fileImportIncludeMetadata = includeMetadata
+        selectedLyricsURLs = lyricsURLs
+        fileImportTotalCount = urls.count
         autoAddedCount = 0
         fileQueue = urls
         queueRemaining = urls.count
@@ -269,8 +275,7 @@ final class ImportPipeline: ObservableObject {
         var tagArtist = ""
         var album = ""
         embeddedArtwork = nil
-        if fileImportIncludeMetadata,
-           let items = try? await asset.load(.commonMetadata) {
+        if let items = try? await asset.load(.commonMetadata) {
             for item in items {
                 guard let key = item.commonKey else { continue }
                 if key == .commonKeyArtwork {
@@ -286,13 +291,11 @@ final class ImportPipeline: ObservableObject {
                 }
             }
         }
-        // 埋め込み歌詞（MP3: SYLT/USLT、M4A: ©lyr等）と同名LRC。
-        // 高速読み込みでは歌詞も読まない
+        // 埋め込み歌詞（MP3: SYLT/USLT、M4A: ©lyr等）と選択された歌詞ファイル。
+        // 高速読み込みでも、入っているもの・選択されたものは必ず取り込む
         var embedded: (synced: [LyricLine], plain: String) =
-            fileImportIncludeMetadata
-            ? LyricsService.embeddedLyrics(fromFileAt: url) : ([], "")
-        if fileImportIncludeMetadata,
-           embedded.synced.isEmpty, embedded.plain.isEmpty,
+            LyricsService.embeddedLyrics(fromFileAt: url)
+        if embedded.synced.isEmpty, embedded.plain.isEmpty,
            let items = try? await asset.load(.metadata) {
             for item in items {
                 let id = item.identifier?.rawValue.lowercased() ?? ""
@@ -304,15 +307,25 @@ final class ImportPipeline: ObservableObject {
                 }
             }
         }
-        let lrcURL = url.deletingPathExtension().appendingPathExtension("lrc")
+        // 歌詞ファイル：同名LRCを優先。1曲だけの取り込みで歌詞ファイルが
+        // 1つ選択されていたら、名前が違ってもその曲の歌詞として取り込む
+        var lrcCandidates = [url.deletingPathExtension().appendingPathExtension("lrc")]
+        lrcCandidates += selectedLyricsURLs.filter {
+            $0.deletingPathExtension().lastPathComponent
+                == url.deletingPathExtension().lastPathComponent
+        }
+        if fileImportTotalCount == 1, selectedLyricsURLs.count == 1 {
+            lrcCandidates += selectedLyricsURLs
+        }
         var lrcLines: [LyricLine] = []
-        if fileImportIncludeMetadata,
-           let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
-            lrcLines = LyricsService.parseLRC(text)
+        for lrcURL in lrcCandidates where lrcLines.isEmpty {
+            if let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
+                lrcLines = LyricsService.parseLRC(text)
+            }
         }
         // ファイル取り込みでは候補選択はしない。
-        // タグ・歌詞を取り込む選択ならPCで付けた埋め込み情報をそのまま使い、
-        // 取り込まない選択ならファイル名だけで高速に登録する。
+        // 埋め込み/選択済みのジャケット・タグ・歌詞はどちらの選択でも取り込み、
+        // 高速選択では軽量化変換などの追加処理だけ省く。
         // （候補選択はストリーミングからのダウンロード時だけ）
         guard let library else { return false }
         let duration = (try? await asset.load(.duration).seconds) ?? 0

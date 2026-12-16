@@ -614,6 +614,7 @@ struct ImportView: View {
     @State private var showPicker = false
     @State private var youtubeURL = ""
     @State private var pendingImportURLs: [URL] = []
+    @State private var pendingLyricsURLs: [URL] = []
     @State private var showMetadataChoice = false
 
     var body: some View {
@@ -721,9 +722,12 @@ struct ImportView: View {
                                 titleVisibility: .visible) {
                 Button("取り込む") { startPendingImport(includeMetadata: true) }
                 Button("取り込まない（高速）") { startPendingImport(includeMetadata: false) }
-                Button("キャンセル", role: .cancel) { pendingImportURLs = [] }
+                Button("キャンセル", role: .cancel) {
+                    pendingImportURLs = []
+                    pendingLyricsURLs = []
+                }
             } message: {
-                Text("取り込むと、PCで付けたタグ・ジャケット・歌詞を読み込むよ。取り込まないと、ファイル名だけで高速に読み込むよ")
+                Text("ファイルに入ってるジャケ写・タグや、一緒に選んだ歌詞ファイルはどちらでも取り込むよ。取り込まない（高速）は、軽量化などの追加処理をせずそのまま読み込むよ")
             }
             .fileImporter(isPresented: $showPicker,
                           allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav,
@@ -733,6 +737,10 @@ struct ImportView: View {
                     let audio = library.copyImportFiles(urls)
                     if !audio.isEmpty {
                         pendingImportURLs = audio
+                        pendingLyricsURLs = urls
+                            .filter { $0.pathExtension.lowercased() == "lrc" }
+                            .map { library.documentsURL
+                                .appendingPathComponent($0.lastPathComponent) }
                         showMetadataChoice = true
                     }
                 }
@@ -741,11 +749,14 @@ struct ImportView: View {
     }
     private func startPendingImport(includeMetadata: Bool) {
         let audio = pendingImportURLs
+        let lyrics = pendingLyricsURLs
         pendingImportURLs = []
+        pendingLyricsURLs = []
         guard !audio.isEmpty else { return }
         Task {
             await pipeline.startFiles(audio, library: library,
-                                      includeMetadata: includeMetadata)
+                                      includeMetadata: includeMetadata,
+                                      lyricsURLs: lyrics)
         }
     }
 }
