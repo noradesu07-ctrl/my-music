@@ -84,25 +84,11 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let name = track.fileName {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(name)
-            // ローカルもAVPlayerに統一して音量タップを通す。
-            // Opus/WebM等AVPlayerで開けない形式だけ従来のAVAudioPlayerへ
-            let ext = url.pathExtension.lowercased()
-            if ["mp3", "m4a", "aac", "wav", "flac", "alac", "mp4", "caf", "aiff", "aif"].contains(ext) {
-                isPlaying = true
-                playStreamItem(url: url, forwardBuffer: 1,
-                               loudnessLUFS: track.loudnessLUFS)
-                syncPlaybackState()
-            } else {
-                streamPlayer = nil   // toggle/seek/tickが旧ストリーム側を見ないように
-                volumeState = nil
-                currentLoudnessLUFS = track.loudnessLUFS
-                currentGainDB = 0
-                player = try? AVAudioPlayer(contentsOf: url)
-                player?.delegate = self
-                duration = player?.duration ?? track.duration
-                player?.play()
-                isPlaying = player?.isPlaying ?? false
-            }
+            player = try? AVAudioPlayer(contentsOf: url)
+            player?.delegate = self
+            duration = player?.duration ?? track.duration
+            player?.play()
+            isPlaying = player?.isPlaying ?? false
         } else {
             isPlaying = false
             wantsPlay = false
@@ -473,6 +459,25 @@ final class PlayerManager: NSObject, ObservableObject {
     private func tick() {
         syncPlaybackState()
         if let streamPlayer {
+            // ローカルファイルがAVPlayerで開けなかったら従来経路へ一度だけ逃がす
+            if let current, !current.isStreaming, let name = current.fileName,
+               streamPlayer.currentItem?.status == .failed, player == nil {
+                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent(name)
+                if let fallback = try? AVAudioPlayer(contentsOf: url) {
+                    streamPlayer.pause()
+                    streamPlayer.replaceCurrentItem(with: nil)
+                    self.streamPlayer = nil
+                    volumeState = nil
+                    currentGainDB = 0
+                    player = fallback
+                    fallback.delegate = self
+                    duration = fallback.duration
+                    if wantsPlay { fallback.play() }
+                    syncPlaybackState()
+                    return
+                }
+            }
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
             if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {
