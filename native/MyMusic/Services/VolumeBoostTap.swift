@@ -90,7 +90,7 @@ enum VolumeBoostTap {
             prepare: tapPrepareCallback,
             unprepare: tapUnprepareCallback,
             process: tapProcessCallback)
-        var tap: Unmanaged<MTAudioProcessingTap>?
+        var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
             kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
@@ -99,7 +99,7 @@ enum VolumeBoostTap {
             return
         }
         let params = AVMutableAudioMixInputParameters(track: track)
-        params.audioTapProcessor = tap.takeRetainedValue()
+        params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
         item.audioMix = mix
