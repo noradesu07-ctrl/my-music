@@ -16,6 +16,7 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var streamQualityLabel: String = ""   // 例: Opus 約150kbps
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
     @Published var timingLog: String = ""   // タップ→音までの内訳（設定画面に表示）
+    @Published var currentGainDB: Double = 0   // 現在の曲への音量ゲイン（設定画面表示用）
     private var tapAt = Date()
     private var timingParts: [String] = []
     private var firstSoundRecorded = false
@@ -37,6 +38,17 @@ final class PlayerManager: NSObject, ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var watchdogTask: Task<Void, Never>?
     private var streamRetryCount = 0
+    /// 音量タップの状態と、現在の曲のラウドネス（設定変更の即時反映用）
+    private var volumeState: VolumeBoostState?
+    private var currentLoudnessLUFS: Double?
+
+    /// 設定と現在の曲のラウドネスからゲインを再計算してタップへ反映する。
+    /// 設定画面からも呼ぶので、再生中の曲にもその場で効く。
+    func refreshVolumeGain() {
+        let db = VolumeSettings.gainDB(loudnessLUFS: currentLoudnessLUFS)
+        currentGainDB = db
+        volumeState?.setTargetGainDB(db, enabled: VolumeSettings.enabled)
+    }
 
     override init() {
         super.init()
@@ -72,11 +84,25 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let name = track.fileName {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(name)
-            player = try? AVAudioPlayer(contentsOf: url)
-            player?.delegate = self
-            duration = player?.duration ?? track.duration
-            player?.play()
-            isPlaying = player?.isPlaying ?? false
+            // ローカルもAVPlayerに統一して音量タップを通す。
+            // Opus/WebM等AVPlayerで開けない形式だけ従来のAVAudioPlayerへ
+            let ext = url.pathExtension.lowercased()
+            if ["mp3", "m4a", "aac", "wav", "flac", "alac", "mp4", "caf", "aiff", "aif"].contains(ext) {
+                isPlaying = true
+                playStreamItem(url: url, forwardBuffer: 1,
+                               loudnessLUFS: track.loudnessLUFS)
+                syncPlaybackState()
+            } else {
+                streamPlayer = nil   // toggle/seek/tickが旧ストリーム側を見ないように
+                volumeState = nil
+                currentLoudnessLUFS = track.loudnessLUFS
+                currentGainDB = 0
+                player = try? AVAudioPlayer(contentsOf: url)
+                player?.delegate = self
+                duration = player?.duration ?? track.duration
+                player?.play()
+                isPlaying = player?.isPlaying ?? false
+            }
         } else {
             isPlaying = false
             wantsPlay = false
@@ -137,13 +163,17 @@ final class PlayerManager: NSObject, ObservableObject {
             guard !Task.isCancelled, current?.id == track.id else { return }
             if qobuz != nil { markTiming("Qobuz解決") }
             var playedQobuz = false
+            // Qobuzで鳴らす場合も、同じ曲のYTMラウドネスがあれば音量統一に使う
+            let loudness = primary?.loudnessLUFS ?? track.loudnessLUFS
             if let qobuz {
                 playedQobuz = true
                 streamQualityLabel = qobuz.label
-                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 1)
+                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 1,
+                               loudnessLUFS: loudness)
             } else if let url = primary?.url ?? directURL {
                 streamQualityLabel = primary?.label ?? ""
-                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1)
+                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1,
+                               loudnessLUFS: loudness)
                 // FLACアップグレード（開始を遅らせない）
                 Task { @MainActor [weak self] in
                     guard let q = await qobuzTask.value, let self,
@@ -153,7 +183,8 @@ final class PlayerManager: NSObject, ObservableObject {
                     guard pos.isFinite, pos < 10 else { return }
                     self.markTiming("FLAC切替")
                     self.streamQualityLabel = q.label
-                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 1)
+                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 1,
+                                                   loudnessLUFS: loudness)
                     if pos > 0.3 {
                         await self.streamPlayer?.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
                     }
@@ -198,7 +229,8 @@ final class PlayerManager: NSObject, ObservableObject {
             guard failed || !t.isFinite || t < 0.2 else { return }
             if playedQobuz, let url = primary?.url ?? directURL {
                 self.streamQualityLabel = primary?.label ?? ""
-                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1)
+                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1,
+                                    loudnessLUFS: primary?.loudnessLUFS ?? track.loudnessLUFS)
                 self.startWatchdog(track: track, primary: primary, directURL: directURL,
                                    playedQobuz: false)
                 return
@@ -210,7 +242,8 @@ final class PlayerManager: NSObject, ObservableObject {
                     guard self.current?.id == track.id, self.wantsPlay else { return }
                     self.streamQualityLabel = fresh.primary.label
                     self.playStreamItem(url: fresh.primary.url,
-                                        userAgent: fresh.primary.userAgent, forwardBuffer: 1)
+                                        userAgent: fresh.primary.userAgent, forwardBuffer: 1,
+                                        loudnessLUFS: fresh.primary.loudnessLUFS ?? track.loudnessLUFS)
                     self.startWatchdog(track: track, primary: fresh.primary,
                                        directURL: nil, playedQobuz: false)
                     return
@@ -228,7 +261,8 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func playStreamItem(url: URL, userAgent: String? = nil, forwardBuffer: Double = 3) -> AVPlayerItem {
+    private func playStreamItem(url: URL, userAgent: String? = nil, forwardBuffer: Double = 3,
+                                loudnessLUFS: Double? = nil) -> AVPlayerItem {
         if let streamEndObserver {
             NotificationCenter.default.removeObserver(streamEndObserver)
             self.streamEndObserver = nil
@@ -241,6 +275,13 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
+        // 音量タップ装着は非同期（音声トラック読込で再生開始を待たせない）。
+        // 装着が少し遅れてもゲイン平滑化で自然に上がる
+        currentLoudnessLUFS = loudnessLUFS
+        let state = VolumeBoostState()
+        volumeState = state
+        refreshVolumeGain()
+        Task { await VolumeBoostTap.attach(to: item, asset: asset, state: state) }
         // 小さい先読みで即再生（大きいバッファ待ちを作らない）
         item.preferredForwardBufferDuration = forwardBuffer
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
@@ -432,6 +473,25 @@ final class PlayerManager: NSObject, ObservableObject {
     private func tick() {
         syncPlaybackState()
         if let streamPlayer {
+            // ローカルファイルがAVPlayerで開けなかったら従来経路へ一度だけ逃がす
+            if let current, !current.isStreaming, let name = current.fileName,
+               streamPlayer.currentItem?.status == .failed, player == nil {
+                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent(name)
+                if let fallback = try? AVAudioPlayer(contentsOf: url) {
+                    streamPlayer.pause()
+                    streamPlayer.replaceCurrentItem(with: nil)
+                    self.streamPlayer = nil
+                    volumeState = nil
+                    currentGainDB = 0
+                    player = fallback
+                    fallback.delegate = self
+                    duration = fallback.duration
+                    if wantsPlay { fallback.play() }
+                    syncPlaybackState()
+                    return
+                }
+            }
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
             if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {

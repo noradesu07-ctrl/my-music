@@ -26,6 +26,7 @@ struct Track: Identifiable, Codable, Hashable {
     var artworkURLString: String? = nil  // オンラインジャケットURL
     var qobuzTrackID: String? = nil      // Qobuzロスレス用
     var itunesTrackID: Int? = nil        // iTunes JP検索候補（タグ持ち回し用）
+    var loudnessLUFS: Double? = nil      // 曲のラウドネス（音量統一用、YTM取り込み時に保存）
     var isStreaming: Bool { streamVideoID != nil || streamURLString != nil || qobuzTrackID != nil }
     var sourceLabel: String {
         if qobuzTrackID != nil { return "Qobuzロスレス" }
@@ -47,7 +48,7 @@ struct Track: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, year, trackNumber, fileName, artworkFileName
         case duration, lyrics, plainLyrics, lyricOffset, liked, playCount, lastPlayedAt
-        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID, itunesTrackID
+        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID, itunesTrackID, loudnessLUFS
     }
 
     init(id: UUID = UUID(), title: String, artist: String, album: String = "",
@@ -55,14 +56,15 @@ struct Track: Identifiable, Codable, Hashable {
          fileName: String? = nil, artworkFileName: String? = nil, duration: Double = 0,
          lyrics: [LyricLine] = [], plainLyrics: String = "", lyricOffset: Double = 0,
          liked: Bool = false, playCount: Int = 0, lastPlayedAt: Date? = nil,
-         addedAt: Date = Date(), sourceURL: String? = nil, hue: Double = 0.6) {
+         addedAt: Date = Date(), sourceURL: String? = nil, hue: Double = 0.6,
+         loudnessLUFS: Double? = nil) {
         self.id = id; self.title = title; self.artist = artist; self.album = album
         self.genre = genre; self.year = year; self.trackNumber = trackNumber
         self.fileName = fileName; self.artworkFileName = artworkFileName
         self.duration = duration; self.lyrics = lyrics; self.plainLyrics = plainLyrics
         self.lyricOffset = lyricOffset; self.liked = liked; self.playCount = playCount
         self.lastPlayedAt = lastPlayedAt; self.addedAt = addedAt
-        self.sourceURL = sourceURL; self.hue = hue
+        self.sourceURL = sourceURL; self.hue = hue; self.loudnessLUFS = loudnessLUFS
     }
 
     init(from decoder: Decoder) throws {
@@ -91,6 +93,7 @@ struct Track: Identifiable, Codable, Hashable {
         artworkURLString = try c.decodeIfPresent(String.self, forKey: .artworkURLString)
         qobuzTrackID = try c.decodeIfPresent(String.self, forKey: .qobuzTrackID)
         itunesTrackID = try c.decodeIfPresent(Int.self, forKey: .itunesTrackID)
+        loudnessLUFS = try c.decodeIfPresent(Double.self, forKey: .loudnessLUFS)
     }
 }
 

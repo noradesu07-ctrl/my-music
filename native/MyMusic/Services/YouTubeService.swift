@@ -33,6 +33,7 @@ enum YouTubeService {
         let fileExtension: String
         var userAgent: String? = nil
         var contentLength: Int64 = 0
+        var loudnessLUFS: Double? = nil   // 曲のラウドネス（音量統一用）
     }
 
     static func videoID(from urlString: String) -> String? {
@@ -242,6 +243,15 @@ enum YouTubeService {
             UserDefaults.standard.set(visitor, forKey: "ytVisitorData")
         }
         let status = (json["playabilityStatus"] as? [String: Any])?["status"] as? String
+        // 音量統一用ラウドネス：playerConfig.audioConfigから曲全体のLUFSを出す。
+        // loudnessDb = perceptualLoudnessDb - loudnessTargetLkfs（目標は応答値を優先、既定-14）
+        let audioConfig = (json["playerConfig"] as? [String: Any])?["audioConfig"]
+            as? [String: Any]
+        let loudnessTarget = (audioConfig?["loudnessTargetLkfs"] as? Double) ?? -14
+        var trackLUFS: Double? = (audioConfig?["trackAbsoluteLoudnessLkfs"] as? Double)
+            ?? (audioConfig?["perceptualLoudnessDb"] as? Double)
+            ?? (audioConfig?["loudnessDb"] as? Double).map { $0 + loudnessTarget }
+        if let v = trackLUFS, !(v > -40 && v < 0) { trackLUFS = nil }
         let formats = (json["streamingData"] as? [String: Any])?["adaptiveFormats"]
             as? [[String: Any]] ?? []
         var choices: [StreamChoice] = []
@@ -252,13 +262,17 @@ enum YouTubeService {
             let bps = (f["averageBitrate"] as? Double) ?? (f["bitrate"] as? Double) ?? 0
             let kbps = bps > 20_000 ? bps / 1000 : nominalKbps(itag: itag)
             let isOpus = mime.contains("opus") || [249, 250, 251, 774].contains(itag)
+            // format単位のloudnessDbがあればそちらを優先（目標からの差分）
+            var formatLUFS = (f["loudnessDb"] as? Double).map { $0 + loudnessTarget }
+            if let v = formatLUFS, !(v > -40 && v < 0) { formatLUFS = nil }
             choices.append(StreamChoice(
                 url: url, itag: itag,
                 label: "\(isOpus ? "Opus" : "AAC") 約\(Int(kbps.rounded()))kbps",
                 kbps: kbps, isOpus: isOpus,
                 fileExtension: isOpus ? "webm" : "m4a",
                 userAgent: spec.userAgent,
-                contentLength: Int64(f["contentLength"] as? String ?? "") ?? 0))
+                contentLength: Int64(f["contentLength"] as? String ?? "") ?? 0,
+                loudnessLUFS: formatLUFS ?? trackLUFS))
         }
         guard status == "OK", !choices.isEmpty else {
             throw NSError(domain: "MyMusic", code: 6,
@@ -366,7 +380,7 @@ enum YouTubeService {
     /// 変換に失敗したらAACストリームを落とし直す。
     static func downloadAudio(videoID: String,
                               progress: @escaping (Double) -> Void)
-        async throws -> (url: URL, qualityLabel: String) {
+        async throws -> (url: URL, qualityLabel: String, loudnessLUFS: Double?) {
         let choices = try await downloadChoices(videoID: videoID)
         let documents = FileManager.default.urls(for: .documentDirectory,
                                                  in: .userDomainMask)[0]
@@ -388,14 +402,14 @@ enum YouTubeService {
                 try await OpusImporter.convertWebMOpusToM4A(source: webm,
                                                             destination: m4a)
                 try? FileManager.default.removeItem(at: webm)
-                return (m4a, "\(primary.label) → AAC 256kbps")
+                return (m4a, "\(primary.label) → AAC 256kbps", primary.loudnessLUFS)
             } catch {
                 guard let fallback = choices.fallback else { throw error }
                 let url = try await download(fallback)
-                return (url, fallback.label)
+                return (url, fallback.label, fallback.loudnessLUFS)
             }
         }
         let url = try await download(primary)
-        return (url, primary.label)
+        return (url, primary.label, primary.loudnessLUFS)
     }
 }

@@ -132,7 +132,7 @@ final class ImportPipeline: ObservableObject {
             async let infoTask: YouTubeService.VideoInfo? =
                 known == nil ? (try? await YouTubeService.fetchInfo(videoID: videoID)) : nil
             // 音源選択でQobuzが選ばれた場合のみFLACを使う
-            var qobuzDownload: (url: URL, qualityLabel: String)? = nil
+            var qobuzDownload: (url: URL, qualityLabel: String, loudnessLUFS: Double?)? = nil
             if useQobuz, let known, QobuzService.shared.isActive,
                let matched = await QobuzService.shared.match(
                    title: known.title, artist: known.artist,
@@ -141,13 +141,13 @@ final class ImportPipeline: ObservableObject {
                     trackID: matched.id, progress: { [weak self] p in
                         Task { @MainActor in self?.progress = p }
                     }) {
-                    qobuzDownload = (url: flac.url, qualityLabel: flac.label)
+                    qobuzDownload = (url: flac.url, qualityLabel: flac.label, loudnessLUFS: known?.loudnessLUFS)
                 }
                 if qobuzDownload != nil {
                     importQualityLabel = "Qobuz " + (qobuzDownload?.qualityLabel ?? "FLAC")
                 }
             }
-            let downloaded: (url: URL, qualityLabel: String)
+            let downloaded: (url: URL, qualityLabel: String, loudnessLUFS: Double?)
             if let qobuzDownload {
                 downloaded = qobuzDownload
             } else {
@@ -183,7 +183,8 @@ final class ImportPipeline: ObservableObject {
                           skipAutoTrim: qobuzDownload != nil,
                           genre: known?.genre ?? "",
                           trackNumber: known?.trackNumber,
-                          presetCandidate: presetCandidate(from: known))
+                          presetCandidate: presetCandidate(from: known),
+                          loudnessLUFS: downloaded.loudnessLUFS ?? known?.loudnessLUFS)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
@@ -365,7 +366,8 @@ final class ImportPipeline: ObservableObject {
                          year: Int? = nil, artworkURL: URL? = nil,
                          videoID: String? = nil, usePresetTags: Bool = false, skipAutoTrim: Bool = false,
                          genre: String = "", trackNumber: Int? = nil,
-                         presetCandidate: MetadataCandidate? = nil) async {
+                         presetCandidate: MetadataCandidate? = nil,
+                         loudnessLUFS: Double? = nil) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -387,6 +389,7 @@ final class ImportPipeline: ObservableObject {
         track.trackNumber = trackNumber
         track.artworkURLString = artworkURL?.absoluteString
         if let presetCandidate { track.itunesTrackID = presetCandidate.trackId }
+        track.loudnessLUFS = loudnessLUFS
 
         // 候補検索と歌詞取得を並行（解析はファイル確定後）
         step = .searchingCandidates
