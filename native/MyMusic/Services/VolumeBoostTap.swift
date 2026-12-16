@@ -81,9 +81,9 @@ enum VolumeBoostTap {
                        state: VolumeBoostState) async {
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
               let track = tracks.first else { return }
-        var callbacks = MTAudioProcessingTapCallbacks(
-            version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(state).toOpaque())
+        var callbacks = MTAudioProcessingTapCallbacks()
+        callbacks.version = kMTAudioProcessingTapCallbacksVersion_0
+        callbacks.clientInfo = Unmanaged.passRetained(state).toOpaque()
         callbacks.`init` = tapInitCallback
         callbacks.finalize = tapFinalizeCallback
         callbacks.prepare = tapPrepareCallback
@@ -116,10 +116,87 @@ private let tapFinalizeCallback: MTAudioProcessingTapFinalizeCallback = { tap in
     Unmanaged<VolumeBoostState>.fromOpaque(storage).release()
 }
 
-private let tapPrepareCallback: MTAudioProcessingTapPrepareCallback = { _, _, _ in }
+private let tapPrepareCallback: MTAudioProcessingTapPrepareCallback = {
+    tap, _, formatPtr in
+    let state = Unmanaged<VolumeBoostState>
+        .fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    let format = formatPtr.pointee
+    state.sampleRate = Float(format.mSampleRate)
+    state.channels = Int(format.mChannelsPerFrame)
+    state.interleaved =
+        format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+    state.isFloat32 =
+        format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && format.mBitsPerChannel == 32
+}
+
 private let tapUnprepareCallback: MTAudioProcessingTapUnprepareCallback = { _ in }
+
 private let tapProcessCallback: MTAudioProcessingTapProcessCallback = {
     tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-    _ = MTAudioProcessingTapGetSourceAudio(
+    let status = MTAudioProcessingTapGetSourceAudio(
         tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
+    guard status == noErr else { return }
+    let state = Unmanaged<VolumeBoostState>
+        .fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    guard state.isFloat32 else { return }
+    let frames = Int(numberFramesOut.pointee)
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+    guard frames > 0, buffers.count > 0 else { return }
+    // 素通しで済む場合は何もしない（OFFかつゲインが戻り切っている）
+    if !state.enabled, state.targetGain == 1,
+       abs(state.currentGain - 1) < 0.0001 {
+        state.currentGain = 1
+        state.limiterGain = 1
+        return
+    }
+    let sr = max(state.sampleRate, 8000)
+    // ゲイン平滑化（約20ms）とリミッターリリース（約50ms）の係数
+    let gainStep = 1 - expf(-1 / (0.02 * sr))
+    let releaseStep = 1 - expf(-1 / (0.05 * sr))
+    let ceiling: Float = 0.8913   // -1dBFS
+    for frame in 0..<frames {
+        state.currentGain += (state.targetGain - state.currentGain) * gainStep
+        // フレーム内のピーク（全チャンネル）
+        var peak: Float = 0
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            let ptr = data.assumingMemoryBound(to: Float.self)
+            let ch = Int(buffer.mNumberChannels)
+            if state.interleaved {
+                for c in 0..<ch {
+                    peak = max(peak, abs(ptr[frame * ch + c]))
+                }
+            } else {
+                peak = max(peak, abs(ptr[frame]))
+            }
+        }
+        // ソフトリミッター：アタック即時、リリース約50ms
+        let gainedPeak = peak * state.currentGain
+        var targetLimiter: Float = 1
+        if (state.enabled || state.currentGain > 1.001),
+           gainedPeak > ceiling {
+            targetLimiter = ceiling / gainedPeak
+        }
+        if targetLimiter < state.limiterGain {
+            state.limiterGain = targetLimiter
+        } else {
+            state.limiterGain +=
+                (targetLimiter - state.limiterGain) * releaseStep
+        }
+        let total = state.currentGain * state.limiterGain
+        if total == 1 { continue }
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            let ptr = data.assumingMemoryBound(to: Float.self)
+            let ch = Int(buffer.mNumberChannels)
+            if state.interleaved {
+                for c in 0..<ch {
+                    ptr[frame * ch + c] *= total
+                }
+            } else {
+                ptr[frame] *= total
+            }
+        }
+    }
 }
