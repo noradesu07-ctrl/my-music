@@ -116,76 +116,10 @@ private let tapFinalizeCallback: MTAudioProcessingTapFinalizeCallback = { tap in
     Unmanaged<VolumeBoostState>.fromOpaque(storage).release()
 }
 
-private let tapPrepareCallback: MTAudioProcessingTapPrepareCallback = { tap, _, processingFormat in
-    let state = Unmanaged<VolumeBoostState>.fromOpaque(
-        MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-    let format = processingFormat.pointee
-    state.sampleRate = Float(format.mSampleRate > 0 ? format.mSampleRate : 48000)
-    state.channels = max(1, Int(format.mChannelsPerFrame))
-    state.interleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
-    state.isFloat32 = format.mFormatID == kAudioFormatLinearPCM
-        && (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        && format.mBitsPerChannel == 32
-    state.currentGain = 1
-    state.limiterGain = 1
-}
-
+private let tapPrepareCallback: MTAudioProcessingTapPrepareCallback = { _, _, _ in }
 private let tapUnprepareCallback: MTAudioProcessingTapUnprepareCallback = { _ in }
-
 private let tapProcessCallback: MTAudioProcessingTapProcessCallback = {
     tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-    let status = MTAudioProcessingTapGetSourceAudio(
+    _ = MTAudioProcessingTapGetSourceAudio(
         tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
-    guard status == noErr else { return }
-    let state = Unmanaged<VolumeBoostState>.fromOpaque(
-        MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-    guard state.isFloat32 else { return }
-    let target = state.targetGain
-    if !state.enabled && abs(state.currentGain - 1) < 0.0005 {
-        state.currentGain = 1
-        state.limiterGain = 1
-        return
-    }
-    let frames = Int(numberFramesOut.pointee)
-    guard frames > 0 else { return }
-    let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-    let channels = state.channels
-    let ceiling: Float = 0.8913
-    let gainCoeff = 1 - expf(-1 / (0.020 * state.sampleRate))
-    let releaseCoeff = 1 - expf(-1 / (0.050 * state.sampleRate))
-    let limiterActive = state.enabled || state.currentGain > 1.001
-    guard buffers.count > 0, buffers[0].mData != nil else { return }
-    let stride = state.interleaved ? channels : 1
-    let channelCount = state.interleaved ? channels : buffers.count
-    var current = state.currentGain
-    var limiter = state.limiterGain
-    for frame in 0..<frames {
-        current += (target - current) * gainCoeff
-        var peak: Float = 0
-        for ch in 0..<channelCount {
-            guard let data = buffers[state.interleaved ? 0 : ch].mData else { continue }
-            let base = data.assumingMemoryBound(to: Float.self)
-            let sample = base[frame * stride + (state.interleaved ? ch : 0)] * current
-            let magnitude = abs(sample)
-            if magnitude > peak { peak = magnitude }
-        }
-        if limiterActive {
-            if peak * limiter > ceiling {
-                limiter = ceiling / peak
-            } else {
-                limiter += (1 - limiter) * releaseCoeff
-                if limiter > 1 { limiter = 1 }
-            }
-        } else {
-            limiter = 1
-        }
-        let total = current * limiter
-        for ch in 0..<channelCount {
-            guard let data = buffers[state.interleaved ? 0 : ch].mData else { continue }
-            let base = data.assumingMemoryBound(to: Float.self)
-            base[frame * stride + (state.interleaved ? ch : 0)] *= total
-        }
-    }
-    state.currentGain = current
-    state.limiterGain = limiter
 }
