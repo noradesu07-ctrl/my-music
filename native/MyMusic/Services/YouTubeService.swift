@@ -380,7 +380,7 @@ enum YouTubeService {
     /// 変換に失敗したらAACストリームを落とし直す。
     static func downloadAudio(videoID: String,
                               progress: @escaping (Double) -> Void)
-        async throws -> (url: URL, qualityLabel: String) {
+        async throws -> (url: URL, qualityLabel: String, loudnessLUFS: Double?) {
         let choices = try await downloadChoices(videoID: videoID)
         let documents = FileManager.default.urls(for: .documentDirectory,
                                                  in: .userDomainMask)[0]
@@ -402,14 +402,14 @@ enum YouTubeService {
                 try await OpusImporter.convertWebMOpusToM4A(source: webm,
                                                             destination: m4a)
                 try? FileManager.default.removeItem(at: webm)
-                return (m4a, "\(primary.label) → AAC 256kbps")
+                return (m4a, "\(primary.label) → AAC 256kbps", primary.loudnessLUFS)
             } catch {
                 guard let fallback = choices.fallback else { throw error }
                 let url = try await download(fallback)
-                return (url, fallback.label)
+                return (url, fallback.label, fallback.loudnessLUFS)
             }
         }
         let url = try await download(primary)
-        return (url, primary.label)
+        return (url, primary.label, primary.loudnessLUFS)
     }
 }

@@ -1054,31 +1054,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var volumeCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("音量")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-            Toggle("音量を揃える", isOn: $volumeNormalize)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(Theme.green).frame(minHeight: 44)
-                .onChange(of: volumeNormalize) { _, _ in player.refreshVolumeGain() }
-            if volumeNormalize {
-                Picker("ブーストの強さ", selection: $volumeStrength) {
-                    Text("弱").tag(0)
-                    Text("標準").tag(1)
-                    Text("強").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: volumeStrength) { _, _ in player.refreshVolumeGain() }
-            }
-            Text(player.current == nil
-                 ? "曲ごとの音量差を揃えて、全体を持ち上げるよ"
-                 : String(format: "現在の曲のゲイン：%+.1fdB", player.currentGainDB))
-                .font(.system(size: 13)).foregroundStyle(Theme.sub)
-        }
-        .padding(16)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
+    private var volumeCard: some View { EmptyView() }
 
     private var totalSizeText: String {
         let total = library.tracks.reduce(Int64(0)) { sum, track in
