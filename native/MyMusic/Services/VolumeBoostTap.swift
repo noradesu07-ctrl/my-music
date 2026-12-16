@@ -83,12 +83,12 @@ enum VolumeBoostTap {
               let track = tracks.first else { return }
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(state).toOpaque(),
-            init: tapInit,
-            finalize: tapFinalize,
-            prepare: tapPrepare,
-            unprepare: tapUnprepare,
-            process: tapProcess)
+            clientInfo: Unmanaged.passRetained(state).toOpaque())
+        callbacks.`init` = tapInitCallback
+        callbacks.finalize = tapFinalizeCallback
+        callbacks.prepare = tapPrepareCallback
+        callbacks.unprepare = tapUnprepareCallback
+        callbacks.process = tapProcessCallback
         var tap: Unmanaged<MTAudioProcessingTap>?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
@@ -101,26 +101,22 @@ enum VolumeBoostTap {
         params.audioTapProcessor = tap.takeRetainedValue()
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
-        await MainActor.run { item.audioMix = mix }
+        item.audioMix = mix
     }
 }
 
 // MARK: - MTAudioProcessingTap callbacks（リアルタイムスレッド）
 
-private func tapInit(tap: MTAudioProcessingTap,
-                     clientInfo: UnsafeMutableRawPointer?,
-                     tapStorageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
+private let tapInitCallback: MTAudioProcessingTapInitCallback = { _, clientInfo, tapStorageOut in
     tapStorageOut.pointee = clientInfo
 }
 
-private func tapFinalize(tap: MTAudioProcessingTap) {
+private let tapFinalizeCallback: MTAudioProcessingTapFinalizeCallback = { tap in
     let storage = MTAudioProcessingTapGetStorage(tap)
     Unmanaged<VolumeBoostState>.fromOpaque(storage).release()
 }
 
-private func tapPrepare(tap: MTAudioProcessingTap,
-                        maxFrames: CMItemCount,
-                        processingFormat: UnsafePointer<AudioStreamBasicDescription>) {
+private let tapPrepareCallback: MTAudioProcessingTapPrepareCallback = { tap, _, processingFormat in
     let state = Unmanaged<VolumeBoostState>.fromOpaque(
         MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
     let format = processingFormat.pointee
@@ -134,14 +130,10 @@ private func tapPrepare(tap: MTAudioProcessingTap,
     state.limiterGain = 1
 }
 
-private func tapUnprepare(tap: MTAudioProcessingTap) {}
+private let tapUnprepareCallback: MTAudioProcessingTapUnprepareCallback = { _ in }
 
-private func tapProcess(tap: MTAudioProcessingTap,
-                        numberFrames: CMItemCount,
-                        flags: MTAudioProcessingTapFlags,
-                        bufferListInOut: UnsafeMutablePointer<AudioBufferList>,
-                        numberFramesOut: UnsafeMutablePointer<CMItemCount>,
-                        flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>) {
+private let tapProcessCallback: MTAudioProcessingTapProcessCallback = {
+    tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
     let status = MTAudioProcessingTapGetSourceAudio(
         tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
     guard status == noErr else { return }
