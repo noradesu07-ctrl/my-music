@@ -79,6 +79,7 @@ enum VolumeBoostTap {
     /// ゲイン平滑化で自然に上がる。
     static func attach(to item: AVPlayerItem, asset: AVURLAsset,
                        state: VolumeBoostState) async {
+        #if false
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
               let track = tracks.first else { return }
         var callbacks = MTAudioProcessingTapCallbacks(
@@ -103,6 +104,7 @@ enum VolumeBoostTap {
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
         await MainActor.run { item.audioMix = mix }
+        #endif
     }
 }
 
