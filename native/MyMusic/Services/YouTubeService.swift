@@ -243,8 +243,15 @@ enum YouTubeService {
             UserDefaults.standard.set(visitor, forKey: "ytVisitorData")
         }
         let status = (json["playabilityStatus"] as? [String: Any])?["status"] as? String
-        let trackLUFS: Double? = nil
-        let loudnessTarget: Double = -14
+        // 音量統一用ラウドネス：playerConfig.audioConfigから曲全体のLUFSを出す。
+        // loudnessDb = perceptualLoudnessDb - loudnessTargetLkfs（目標は応答値を優先、既定-14）
+        let audioConfig = (json["playerConfig"] as? [String: Any])?["audioConfig"]
+            as? [String: Any]
+        let loudnessTarget = (audioConfig?["loudnessTargetLkfs"] as? Double) ?? -14
+        var trackLUFS: Double? = (audioConfig?["trackAbsoluteLoudnessLkfs"] as? Double)
+            ?? (audioConfig?["perceptualLoudnessDb"] as? Double)
+            ?? (audioConfig?["loudnessDb"] as? Double).map { $0 + loudnessTarget }
+        if let v = trackLUFS, !(v > -40 && v < 0) { trackLUFS = nil }
         let formats = (json["streamingData"] as? [String: Any])?["adaptiveFormats"]
             as? [[String: Any]] ?? []
         var choices: [StreamChoice] = []
