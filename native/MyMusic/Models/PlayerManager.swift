@@ -473,25 +473,6 @@ final class PlayerManager: NSObject, ObservableObject {
     private func tick() {
         syncPlaybackState()
         if let streamPlayer {
-            // ローカルファイルがAVPlayerで開けなかったら従来経路へ一度だけ逃がす
-            if let current, !current.isStreaming, let name = current.fileName,
-               streamPlayer.currentItem?.status == .failed, player == nil {
-                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent(name)
-                if let fallback = try? AVAudioPlayer(contentsOf: url) {
-                    streamPlayer.pause()
-                    streamPlayer.replaceCurrentItem(with: nil)
-                    self.streamPlayer = nil
-                    volumeState = nil
-                    currentGainDB = 0
-                    player = fallback
-                    fallback.delegate = self
-                    duration = fallback.duration
-                    if wantsPlay { fallback.play() }
-                    syncPlaybackState()
-                    return
-                }
-            }
             let t = streamPlayer.currentTime().seconds
             if t.isFinite { currentTime = t }
             if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {
