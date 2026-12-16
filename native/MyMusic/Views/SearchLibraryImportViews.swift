@@ -613,6 +613,8 @@ struct ImportView: View {
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showPicker = false
     @State private var youtubeURL = ""
+    @State private var pendingImportURLs: [URL] = []
+    @State private var showMetadataChoice = false
 
     var body: some View {
         NavigationStack {
@@ -627,7 +629,7 @@ struct ImportView: View {
                             Image(systemName: "folder")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("ファイルから取り込む").font(.system(size: 16, weight: .semibold))
-                                Text("MP3 / M4A / WAV / LRC（タグ・歌詞付きはそのまま追加）")
+                                Text("MP3 / M4A / WAV / LRC（タグ・歌詞を取り込むか選べる）")
                                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
                             }
                             Spacer()
@@ -705,7 +707,7 @@ struct ImportView: View {
                             .foregroundStyle(Theme.sub)
                     }
                     if pipeline.autoAddedCount > 0 {
-                        Text("\(pipeline.autoAddedCount)曲はタグ・ジャケット・歌詞が揃っていたので、そのままライブラリに追加したよ")
+                        Text("\(pipeline.autoAddedCount)曲をライブラリに追加したよ")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.sub)
                     }
@@ -714,6 +716,15 @@ struct ImportView: View {
             }
             .background(ScreenBackground())
             .navigationBarHidden(true)
+            .confirmationDialog("タグ情報・歌詞を取り込みますか？",
+                                isPresented: $showMetadataChoice,
+                                titleVisibility: .visible) {
+                Button("取り込む") { startPendingImport(includeMetadata: true) }
+                Button("取り込まない（高速）") { startPendingImport(includeMetadata: false) }
+                Button("キャンセル", role: .cancel) { pendingImportURLs = [] }
+            } message: {
+                Text("取り込むと、PCで付けたタグ・ジャケット・歌詞を読み込むよ。取り込まないと、ファイル名だけで高速に読み込むよ")
+            }
             .fileImporter(isPresented: $showPicker,
                           allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav,
                                                 UTType(filenameExtension: "lrc") ?? .plainText],
@@ -721,13 +732,20 @@ struct ImportView: View {
                 if case .success(let urls) = result {
                     let audio = library.copyImportFiles(urls)
                     if !audio.isEmpty {
-                        Task {
-                            await pipeline.startFiles(audio, library: library)
-                            pipeline.requestConfirm()
-                        }
+                        pendingImportURLs = audio
+                        showMetadataChoice = true
                     }
                 }
             }
+        }
+    }
+    private func startPendingImport(includeMetadata: Bool) {
+        let audio = pendingImportURLs
+        pendingImportURLs = []
+        guard !audio.isEmpty else { return }
+        Task {
+            await pipeline.startFiles(audio, library: library,
+                                      includeMetadata: includeMetadata)
         }
     }
 }

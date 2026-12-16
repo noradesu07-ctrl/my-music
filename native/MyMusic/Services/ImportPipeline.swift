@@ -45,6 +45,8 @@ final class ImportPipeline: ObservableObject {
     @Published var importQualityLabel: String = ""   // 例: AAC 128kbps
     @Published var compressionReport: String = ""   // MV自動トリミングの理由表示   // タグ・歌詞付きで候補選択なしに登録した曲数
     private var fileQueue: [URL] = []
+    /// ファイル取り込みでタグ情報・歌詞を読み込むか（falseなら高速読み込み）
+    private var fileImportIncludeMetadata = true
     private weak var library: LibraryStore? = nil
     private var originalTitle = ""
     private var originalArtist = ""
@@ -230,19 +232,21 @@ final class ImportPipeline: ObservableObject {
         }
     }
 
-    /// ファイル取り込み（複数可。タグ・ジャケット・歌詞が揃った曲は候補選択なしで直接登録、
-    /// 何か欠けている曲だけ1曲ずつ候補選択→確認して登録）
-    func startFiles(_ urls: [URL], library: LibraryStore) async {
+    /// ファイル取り込み（複数可。候補選択はせず全曲直接登録。
+    /// includeMetadata=trueならPCで付けたタグ・ジャケット・歌詞を読み込み、
+    /// falseならそれらを読まずファイル名だけで高速に読み込む）
+    func startFiles(_ urls: [URL], library: LibraryStore,
+                    includeMetadata: Bool = true) async {
         errorMessage = nil
         self.library = library
+        fileImportIncludeMetadata = includeMetadata
         autoAddedCount = 0
         fileQueue = urls
         queueRemaining = urls.count
         await nextInQueue()
     }
 
-    /// 次の「確認が必要な」ファイルを候補選択画面へ。揃った曲は直接登録して読み飛ばす。
-    /// 確認待ちが用意できたらtrue、キューが空ならfalse
+    /// キューのファイルを順に直接登録する。確認待ちは発生しないので常にfalse
     @discardableResult
     func nextInQueue() async -> Bool {
         while !fileQueue.isEmpty {
@@ -258,15 +262,15 @@ final class ImportPipeline: ObservableObject {
         return false
     }
 
-    /// 1ファイルを調べる。タグ・ジャケット・歌詞が全部あれば直接登録してfalse、
-    /// 欠けがあれば候補選択の準備をしてtrue
+    /// 1ファイルを埋め込みタグのまま直接登録する（候補選択なし）
     private func prepareFile(_ url: URL) async -> Bool {
         let asset = AVURLAsset(url: url)
         var tagTitle = ""
         var tagArtist = ""
         var album = ""
         embeddedArtwork = nil
-        if let items = try? await asset.load(.commonMetadata) {
+        if fileImportIncludeMetadata,
+           let items = try? await asset.load(.commonMetadata) {
             for item in items {
                 guard let key = item.commonKey else { continue }
                 if key == .commonKeyArtwork {
@@ -282,9 +286,13 @@ final class ImportPipeline: ObservableObject {
                 }
             }
         }
-        // 埋め込み歌詞（MP3: SYLT/USLT、M4A: ©lyr等）と同名LRC
-        var embedded = LyricsService.embeddedLyrics(fromFileAt: url)
-        if embedded.synced.isEmpty, embedded.plain.isEmpty,
+        // 埋め込み歌詞（MP3: SYLT/USLT、M4A: ©lyr等）と同名LRC。
+        // 高速読み込みでは歌詞も読まない
+        var embedded: (synced: [LyricLine], plain: String) =
+            fileImportIncludeMetadata
+            ? LyricsService.embeddedLyrics(fromFileAt: url) : ([], "")
+        if fileImportIncludeMetadata,
+           embedded.synced.isEmpty, embedded.plain.isEmpty,
            let items = try? await asset.load(.metadata) {
             for item in items {
                 let id = item.identifier?.rawValue.lowercased() ?? ""
@@ -298,61 +306,44 @@ final class ImportPipeline: ObservableObject {
         }
         let lrcURL = url.deletingPathExtension().appendingPathExtension("lrc")
         var lrcLines: [LyricLine] = []
-        if let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
+        if fileImportIncludeMetadata,
+           let text = try? String(contentsOf: lrcURL, encoding: .utf8) {
             lrcLines = LyricsService.parseLRC(text)
         }
-        let hasLyrics = !embedded.synced.isEmpty || !embedded.plain.isEmpty || !lrcLines.isEmpty
-        let isComplete = !tagTitle.isEmpty && !tagArtist.isEmpty
-            && embeddedArtwork != nil && hasLyrics
-
-        if isComplete, let library {
-            // 候補選択なしでそのまま登録
-            let duration = (try? await asset.load(.duration).seconds) ?? 0
-            var track = Track(title: tagTitle, artist: tagArtist, album: album,
-                              fileName: url.lastPathComponent,
-                              duration: duration.isFinite ? duration : 0)
-            if !lrcLines.isEmpty {
-                track.lyrics = lrcLines
-                track.plainLyrics = lrcLines.map(\.text).joined(separator: "\n")
-            } else {
-                track.lyrics = embedded.synced
-                track.plainLyrics = embedded.plain
-            }
-            if let artwork = embeddedArtwork, let image = UIImage(data: artwork) {
-                track.hue = ArtworkColor.extract(image).hue
-            }
-            candidates = []
-            selectedCandidateID = nil
-            pendingTrack = track
-            pendingFileURL = url
-            trimStart = 0
-            trimEnd = track.duration
-            if await finalize(library: library, rewriteTags: false) != nil {
-                autoAddedCount += 1
-            }
-            return false
-        }
-
-        // 欠けがある曲：候補選択フローへ（埋め込み歌詞があればそれを優先して取得を省く）
-        var title = tagTitle.isEmpty
+        // ファイル取り込みでは候補選択はしない。
+        // タグ・歌詞を取り込む選択ならPCで付けた埋め込み情報をそのまま使い、
+        // 取り込まない選択ならファイル名だけで高速に登録する。
+        // （候補選択はストリーミングからのダウンロード時だけ）
+        guard let library else { return false }
+        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let title = tagTitle.isEmpty
             ? url.deletingPathExtension().lastPathComponent : tagTitle
-        var artist = tagArtist
-        if artist.isEmpty {
-            let guess = MetadataService.guess(from: title)
-            if !guess.artist.isEmpty { artist = guess.artist; title = guess.title }
-        }
-        if artist.isEmpty { artist = "不明なアーティスト" }
-        let preset: (synced: [LyricLine], plain: String, source: String)?
+        let artist = tagArtist.isEmpty ? "不明なアーティスト" : tagArtist
+        var track = Track(title: title, artist: artist, album: album,
+                          fileName: url.lastPathComponent,
+                          duration: duration.isFinite ? duration : 0)
         if !lrcLines.isEmpty {
-            preset = (lrcLines, lrcLines.map(\.text).joined(separator: "\n"), "同名LRCファイル")
-        } else if hasLyrics {
-            preset = (embedded.synced, embedded.plain, "埋め込み歌詞")
+            track.lyrics = lrcLines
+            track.plainLyrics = lrcLines.map(\.text).joined(separator: "\n")
         } else {
-            preset = nil
+            track.lyrics = embedded.synced
+            track.plainLyrics = embedded.plain
         }
-        await prepare(fileURL: url, title: title, artist: artist, album: album,
-                      sourceURL: nil, presetLyrics: preset)
-        return true
+        if let artwork = embeddedArtwork, let image = UIImage(data: artwork) {
+            track.hue = ArtworkColor.extract(image).hue
+        }
+        candidates = []
+        selectedCandidateID = nil
+        pendingTrack = track
+        pendingFileURL = url
+        trimStart = 0
+        trimEnd = track.duration
+        if await finalize(library: library, rewriteTags: false,
+                          skipCompression: !fileImportIncludeMetadata,
+                          keepOriginalFileName: !fileImportIncludeMetadata) != nil {
+            autoAddedCount += 1
+        }
+        return false
     }
 
     private func prepare(fileURL: URL, title: String, artist: String, album: String = "",
@@ -535,7 +526,9 @@ final class ImportPipeline: ObservableObject {
     }
 
     /// 確定：トリミング適用 → Documentsへ配置 → ジャケット保存 → タグ埋め込み
-    func finalize(library: LibraryStore, rewriteTags: Bool = true) async -> Track? {
+    func finalize(library: LibraryStore, rewriteTags: Bool = true,
+                  skipCompression: Bool = false,
+                  keepOriginalFileName: Bool = false) async -> Track? {
         guard var track = pendingTrack, let source = pendingFileURL else { return nil }
         step = .trimming
         let documents = library.documentsURL
@@ -556,7 +549,9 @@ final class ImportPipeline: ObservableObject {
                 track.duration = trimEnd - trimStart
             } else {
                 let ext = source.pathExtension.isEmpty ? "m4a" : source.pathExtension
-                dest = documents.appendingPathComponent(safeName + "." + ext)
+                dest = keepOriginalFileName
+                    ? documents.appendingPathComponent(source.lastPathComponent)
+                    : documents.appendingPathComponent(safeName + "." + ext)
                 if dest.standardizedFileURL != source.standardizedFileURL {
                     try? FileManager.default.removeItem(at: dest)
                     try FileManager.default.copyItem(at: source, to: dest)
@@ -594,7 +589,7 @@ final class ImportPipeline: ObservableObject {
         }
         // 軽量化：AAC 256kbpsへ自動変換（設定ON時、タグ・ジャケット・歌詞保持）
         compressionReport = ""
-        if AudioCompressor.compressOnImport,
+        if !skipCompression, AudioCompressor.compressOnImport,
            AudioCompressor.shouldCompress(url: dest, duration: track.duration) {
             step = .tagging
             let before = AudioCompressor.fileSize(dest)
