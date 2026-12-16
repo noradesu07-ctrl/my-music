@@ -147,9 +147,9 @@ final class ImportPipeline: ObservableObject {
                     importQualityLabel = "Qobuz " + (qobuzDownload?.qualityLabel ?? "FLAC")
                 }
             }
-            let downloaded: (url: URL, qualityLabel: String)
+            let downloaded: (url: URL, qualityLabel: String, loudnessLUFS: Double?)
             if let qobuzDownload {
-                downloaded = qobuzDownload
+                downloaded = (qobuzDownload.url, qobuzDownload.qualityLabel, known?.loudnessLUFS)
             } else {
                 downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { [weak self] p in
                     Task { @MainActor in self?.progress = p }
@@ -183,7 +183,8 @@ final class ImportPipeline: ObservableObject {
                           skipAutoTrim: qobuzDownload != nil,
                           genre: known?.genre ?? "",
                           trackNumber: known?.trackNumber,
-                          presetCandidate: presetCandidate(from: known))
+                          presetCandidate: presetCandidate(from: known),
+                          loudnessLUFS: downloaded.loudnessLUFS)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
@@ -225,7 +226,8 @@ final class ImportPipeline: ObservableObject {
                           usePresetTags: true, skipAutoTrim: true,
                           genre: known?.genre ?? "",
                           trackNumber: known?.trackNumber,
-                          presetCandidate: presetCandidate(from: known))
+                          presetCandidate: presetCandidate(from: known),
+                          loudnessLUFS: downloaded.loudnessLUFS)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
