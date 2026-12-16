@@ -392,8 +392,6 @@ struct LibraryView: View {
     @State private var newPlaylistName = ""
     @State private var editTrack: Track? = nil
     @AppStorage("compressOnImport") private var compressOnImport = true
-    @AppStorage("volumeNormalizeEnabled") private var volumeNormalize = true
-    @AppStorage("volumeNormalizeStrength") private var volumeStrength = 1
     @AppStorage("keepOriginalFile") private var keepOriginal = false
     @State private var compressing = false
     @State private var compressStatus = ""
@@ -1021,6 +1019,8 @@ struct SettingsView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerManager
     @AppStorage("compressOnImport") private var compressOnImport = true
+    @AppStorage("volumeNormalizeEnabled") private var volumeNormalize = true
+    @AppStorage("volumeNormalizeStrength") private var volumeStrength = 1
     @AppStorage("keepOriginalFile") private var keepOriginal = false
     @State private var compressing = false
     @State private var compressStatus = ""
