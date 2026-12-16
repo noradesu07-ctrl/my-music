@@ -227,7 +227,7 @@ final class ImportPipeline: ObservableObject {
                           genre: known?.genre ?? "",
                           trackNumber: known?.trackNumber,
                           presetCandidate: presetCandidate(from: known),
-                          loudnessLUFS: downloaded.loudnessLUFS)
+                          loudnessLUFS: known?.loudnessLUFS)
             if let pending = pendingTrack {
                 ImportNotifications.notifyDownloadReady(title: pending.title)
             }
