@@ -84,11 +84,25 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let name = track.fileName {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(name)
-            player = try? AVAudioPlayer(contentsOf: url)
-            player?.delegate = self
-            duration = player?.duration ?? track.duration
-            player?.play()
-            isPlaying = player?.isPlaying ?? false
+            // ローカルもAVPlayerに統一して音量タップを通す。
+            // Opus/WebM等AVPlayerで開けない形式だけ従来のAVAudioPlayerへ
+            let ext = url.pathExtension.lowercased()
+            if ["mp3", "m4a", "aac", "wav", "flac", "alac", "mp4", "caf", "aiff", "aif"].contains(ext) {
+                isPlaying = true
+                playStreamItem(url: url, forwardBuffer: 1,
+                               loudnessLUFS: track.loudnessLUFS)
+                syncPlaybackState()
+            } else {
+                streamPlayer = nil   // toggle/seek/tickが旧ストリーム側を見ないように
+                volumeState = nil
+                currentLoudnessLUFS = track.loudnessLUFS
+                currentGainDB = 0
+                player = try? AVAudioPlayer(contentsOf: url)
+                player?.delegate = self
+                duration = player?.duration ?? track.duration
+                player?.play()
+                isPlaying = player?.isPlaying ?? false
+            }
         } else {
             isPlaying = false
             wantsPlay = false
