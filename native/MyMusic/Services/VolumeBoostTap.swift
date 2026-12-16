@@ -81,14 +81,14 @@ enum VolumeBoostTap {
                        state: VolumeBoostState) async {
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
               let track = tracks.first else { return }
-        var callbacks = MTAudioProcessingTapCallbacks(
-            version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(state).toOpaque(),
-            init: tapInit,
-            finalize: tapFinalize,
-            prepare: tapPrepare,
-            unprepare: tapUnprepare,
-            process: tapProcess)
+        var callbacks = MTAudioProcessingTapCallbacks()
+        callbacks.version = kMTAudioProcessingTapCallbacksVersion_0
+        callbacks.clientInfo = Unmanaged.passRetained(state).toOpaque()
+        callbacks.`init` = tapInit
+        callbacks.finalize = tapFinalize
+        callbacks.prepare = tapPrepare
+        callbacks.unprepare = tapUnprepare
+        callbacks.process = tapProcess
         var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
