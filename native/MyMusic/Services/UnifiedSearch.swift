@@ -1,13 +1,14 @@
 import Foundation
 
-/// 検索統合 v0.18: Apple Music（iTunes日本ストア）の並びをそのまま主軸にする。
-/// Spotify/Apple Music本体の検索結果を直接引く公式手段は無い
-/// （Apple Music APIは有料Developer Programのトークン必須、Spotify Web APIは
-/// 2026年2月以降Premium所有者の開発者アプリ必須＋検索10件制限、
-/// 非公式Webプレイヤー経路はトークン取得が重く不安定で実測も失敗）。
-/// キー不要で引けるiTunes JPが「日本の知名度順」として最も近いので、
-/// その順位・表記を正とし、再生用音源（Qobuz FLAC / YouTube Music）を
-/// 同じ曲に紐付ける。Appleに無い曲は後ろにスコア順で続ける。
+/// 検索統合 v0.33: Spotify検索（Web Player内部API・匿名トークン）の並びを
+/// 主軸にする。公式Spotify Web APIは2026年2月以降Premium所有者の開発者
+/// アプリ必須＋検索10件制限で使えないが、embedページの匿名トークンで
+/// Web Playerそのもののランキングが引ける（2026-12-17実測、
+/// SpotifySearchService参照）。Spotifyが取れない時は従来の
+/// iTunes日本ストア主軸へ自動フォールバックする。
+/// 再生用音源（Qobuz FLAC / YouTube Music）を同じ曲に紐付け、
+/// タグ付け候補（ジャンル/年/番号）はiTunes JPから補う。
+/// 主軸に無い曲は後ろにスコア順で続ける。
 enum UnifiedSearch {
     struct Result: Identifiable {
         var id: String
@@ -28,18 +29,71 @@ enum UnifiedSearch {
                       ytm: [YouTubeMusicService.Song],
                       qobuz: [QobuzService.QTrack],
                       itunes: [MetadataCandidate],
+                      spotify: [SpotifySearchService.STrack] = [],
                       libraryArtists: Set<String> = []) -> [Result] {
         var usedYTM = Set<String>()
         var usedQobuz = Set<String>()
         var results: [Result] = []
 
-        // 1) Appleの並びそのまま（重複盤は先勝ちで除去）
-        var seenApple = Set<String>()
+        // 1) Spotifyの並びそのまま（重複盤は先勝ちで除去）。
+        //    Spotifyが空（取得失敗）の時は下のApple主軸がそのまま効く。
+        var seenPrimary = Set<String>()
+        var usedAppleIDs = Set<Int>()
+        for (index, sp) in spotify.enumerated() {
+            let key = QobuzService.normalize(sp.title) + "|"
+                + QobuzService.romaji(sp.artist) + "|\(Int(sp.duration / 4))"
+            if seenPrimary.contains(key) { continue }
+            seenPrimary.insert(key)
+
+            let song = bestMatch(in: ytm.filter { !usedYTM.contains($0.videoID) },
+                                 title: sp.title, artist: sp.artist,
+                                 duration: sp.duration) { ($0.title, $0.artist, $0.duration) }
+            if let song { usedYTM.insert(song.videoID) }
+            let q = bestMatch(in: qobuz.filter { !usedQobuz.contains($0.id) },
+                              title: sp.title, artist: sp.artist,
+                              duration: sp.duration) { ($0.title, $0.artist, $0.duration) }
+            if let q { usedQobuz.insert(q.id) }
+            // タグ候補（ジャンル/年/番号・試聴）はiTunes JPから補う
+            let apple = bestMatch(in: itunes.filter { !usedAppleIDs.contains($0.trackId) },
+                                  title: sp.title, artist: sp.artist,
+                                  duration: sp.duration) { ($0.title, $0.artist, $0.duration) }
+            if let apple { usedAppleIDs.insert(apple.trackId) }
+
+            var track = song?.track ?? q?.track ?? spotifyTrack(sp)
+            // 表示はSpotify表記を正とする
+            track.title = sp.title
+            track.artist = sp.artist
+            if !sp.album.isEmpty { track.album = sp.album }
+            if sp.duration > 0 { track.duration = sp.duration }
+            if let apple {
+                track.genre = apple.genre
+                track.year = apple.year
+                track.trackNumber = apple.trackNumber
+                track.itunesTrackID = apple.trackId
+            }
+            if track.artworkURLString == nil || track.artworkURLString?.isEmpty == true {
+                track.artworkURLString = sp.artworkURLString
+                    ?? apple?.artworkURL?.absoluteString
+            }
+            if let song { track.streamVideoID = song.videoID }
+            if let q { track.qobuzTrackID = q.id }
+            if track.streamVideoID == nil && track.qobuzTrackID == nil {
+                track.streamURLString = apple?.previewURL?.absoluteString
+            } else {
+                track.streamURLString = nil
+            }
+            results.append(Result(id: "sp-\(sp.uri)", track: track, qobuz: q,
+                                  apple: apple, score: 1000 - Double(index) * 10))
+        }
+
+        // 2) Appleの並び（Spotify主軸時は、主軸に無かった曲だけ後ろに続ける。
+        //    Spotifyが空の時はこれが主軸になる）
         for (index, apple) in itunes.enumerated() {
+            if usedAppleIDs.contains(apple.trackId) { continue }
             let key = QobuzService.normalize(apple.title) + "|"
                 + QobuzService.romaji(apple.artist) + "|\(Int(apple.duration / 4))"
-            if seenApple.contains(key) { continue }
-            seenApple.insert(key)
+            if seenPrimary.contains(key) { continue }
+            seenPrimary.insert(key)
 
             let song = bestMatch(in: ytm.filter { !usedYTM.contains($0.videoID) },
                                  title: apple.title, artist: apple.artist,
@@ -72,10 +126,10 @@ enum UnifiedSearch {
                 track.streamURLString = nil
             }
             results.append(Result(id: "apple-\(apple.trackId)", track: track, qobuz: q, apple: apple,
-                                  score: 1000 - Double(index) * 10))
+                                  score: (spotify.isEmpty ? 1000 : 500) - Double(index) * 10))
         }
 
-        // 2) Appleに無かったYTM/Qobuz曲を後ろにスコア順で
+        // 3) 主軸に無かったYTM/Qobuz曲を後ろにスコア順で
         var rest: [Result] = []
         for (index, song) in ytm.enumerated() where !usedYTM.contains(song.videoID) {
             rest.append(Result(
@@ -99,26 +153,26 @@ enum UnifiedSearch {
         return Array((results + rest).prefix(40))
     }
 
-    /// Apple上位曲で音源が紐付いていないものを「アーティスト 曲名」で
-    /// 個別検索して補う（例: "Gamble"単体検索のYTM/Qobuz候補に
-    /// 清水翔太が入っていなくても、Apple1位から辿って見つける）。
-    static func enrichMissing(itunes: [MetadataCandidate],
+    /// 主軸（Spotify、無ければApple）上位曲で音源が紐付いていないものを
+    /// 「アーティスト 曲名」で個別検索して補う（例: "Gamble"単体検索の
+    /// YTM/Qobuz候補に清水翔太が入っていなくても、主軸1位から辿って見つける）。
+    static func enrichMissing(primary: [(title: String, artist: String, duration: Double)],
                               ytm: [YouTubeMusicService.Song],
                               qobuz: [QobuzService.QTrack],
                               qobuzActive: Bool) async
         -> (ytm: [YouTubeMusicService.Song], qobuz: [QobuzService.QTrack]) {
-        let top = Array(itunes.prefix(12))
-        let needYTM = top.filter { apple in
-            bestMatch(in: ytm, title: apple.title, artist: apple.artist,
-                      duration: apple.duration) { ($0.title, $0.artist, $0.duration) } == nil
+        let top = Array(primary.prefix(12))
+        let needYTM = top.filter { item in
+            bestMatch(in: ytm, title: item.title, artist: item.artist,
+                      duration: item.duration) { ($0.title, $0.artist, $0.duration) } == nil
         }
         let extraYTM = await withTaskGroup(of: YouTubeMusicService.Song?.self) { group in
-            for apple in needYTM {
+            for item in needYTM {
                 group.addTask {
                     let found = (try? await YouTubeMusicService.searchSongs(
-                        query: "\(apple.artist) \(apple.title)")) ?? []
-                    return bestMatch(in: found, title: apple.title, artist: apple.artist,
-                                     duration: apple.duration) {
+                        query: "\(item.artist) \(item.title)")) ?? []
+                    return bestMatch(in: found, title: item.title, artist: item.artist,
+                                     duration: item.duration) {
                         ($0.title, $0.artist, $0.duration)
                     }
                 }
@@ -130,13 +184,13 @@ enum UnifiedSearch {
 
         var extraQobuz: [QobuzService.QTrack] = []
         if qobuzActive {
-            let needQobuz = Array(itunes.prefix(6)).filter { apple in
-                bestMatch(in: qobuz, title: apple.title, artist: apple.artist,
-                          duration: apple.duration) { ($0.title, $0.artist, $0.duration) } == nil
+            let needQobuz = Array(primary.prefix(6)).filter { item in
+                bestMatch(in: qobuz, title: item.title, artist: item.artist,
+                          duration: item.duration) { ($0.title, $0.artist, $0.duration) } == nil
             }
             extraQobuz = await withTaskGroup(of: QobuzService.QTrack?.self) { group in
-                for apple in needQobuz {
-                    group.addTask { await qobuzMatch(apple) }
+                for item in needQobuz {
+                    group.addTask { await qobuzMatch(item) }
                 }
                 var out: [QobuzService.QTrack] = []
                 for await track in group { if let track { out.append(track) } }
@@ -147,11 +201,21 @@ enum UnifiedSearch {
     }
 
     @MainActor
-    private static func qobuzMatch(_ apple: MetadataCandidate) async -> QobuzService.QTrack? {
+    private static func qobuzMatch(
+        _ item: (title: String, artist: String, duration: Double)
+    ) async -> QobuzService.QTrack? {
         let found = (try? await QobuzService.shared.search(
-            query: "\(apple.artist) \(apple.title)", limit: 10)) ?? []
-        return bestMatch(in: found, title: apple.title, artist: apple.artist,
-                         duration: apple.duration) { ($0.title, $0.artist, $0.duration) }
+            query: "\(item.artist) \(item.title)", limit: 10)) ?? []
+        return bestMatch(in: found, title: item.title, artist: item.artist,
+                         duration: item.duration) { ($0.title, $0.artist, $0.duration) }
+    }
+
+    private static func spotifyTrack(_ sp: SpotifySearchService.STrack) -> Track {
+        var t = Track(title: sp.title, artist: sp.artist, album: sp.album,
+                      duration: sp.duration,
+                      hue: Double(abs(sp.uri.hashValue) % 100) / 100.0)
+        t.artworkURLString = sp.artworkURLString
+        return t
     }
 
     private static func appleTrack(_ apple: MetadataCandidate) -> Track {
@@ -177,6 +241,14 @@ enum UnifiedSearch {
             if QobuzService.normalize(t) == QobuzService.normalize(title) { s += 40 }
             if QobuzService.romaji(a) == QobuzService.romaji(artist) { s += 30 }
             if duration > 0, d > 0 { s += max(0, 20 - abs(d - duration) * 2) }
+            // カラオケ/カバー等の誤マッチを減点（主軸タイトル自体に含まれる時は除く）
+            let nt = QobuzService.normalize(t)
+            let nTitle = QobuzService.normalize(title)
+            for word in ["karaoke", "カラオケ", "cover", "カバー", "instrumental",
+                         "offvocal", "tribute", "トリビュート"] {
+                let nw = QobuzService.normalize(word)
+                if nt.contains(nw), !nTitle.contains(nw) { s -= 30 }
+            }
             if best == nil || s > best!.score { best = (item, s) }
         }
         return best?.item

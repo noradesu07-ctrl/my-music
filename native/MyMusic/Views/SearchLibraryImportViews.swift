@@ -382,17 +382,21 @@ struct SearchView: View {
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { searchingOnline = false; return }
         onlineError = nil
-        // Apple(iTunes JP)を主軸に、YTM/Qobuzは並行取得して音源を紐付ける
+        // Spotify検索を主軸に、Apple(iTunes JP)/YTM/Qobuzは並行取得して
+        // 音源とタグ候補を紐付ける。Spotify失敗時はApple主軸へ自動フォールバック
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let appleTask = MetadataService.search(title: q, artist: "")
+        async let spotifyTask = SpotifySearchService.search(query: q)
         async let qobuzTask = fetchQobuz(query: q)
         let apple = (try? await appleTask) ?? []
+        let spotify = await spotifyTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         let artists = Set(library.tracks.map(\.artist))
-        // Appleが返った時点でまず表示（YTM/Qobuz待ちで空にしない）
-        if !apple.isEmpty {
+        // 主軸が返った時点でまず表示（YTM/Qobuz待ちで空にしない）
+        if !spotify.isEmpty || !apple.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: [], qobuz: [],
-                                          itunes: apple, libraryArtists: artists)
+                                          itunes: apple, spotify: spotify,
+                                          libraryArtists: artists)
             searchedQuery = q
             previewCandidates = apple.filter { $0.previewURL != nil }
         }
@@ -400,14 +404,15 @@ struct SearchView: View {
         do {
             songs = try await songsTask
         } catch {
-            if unified.isEmpty && apple.isEmpty {
+            if unified.isEmpty && apple.isEmpty && spotify.isEmpty {
                 onlineError = "検索に失敗しました（通信環境を確認してね）"
             }
         }
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        if !apple.isEmpty || !songs.isEmpty {
+        if !spotify.isEmpty || !apple.isEmpty || !songs.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [],
-                                          itunes: apple, libraryArtists: artists)
+                                          itunes: apple, spotify: spotify,
+                                          libraryArtists: artists)
             searchedQuery = q
             prefetchTop(unified)
         }
@@ -415,7 +420,8 @@ struct SearchView: View {
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !qobuz.isEmpty {
             unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
-                                          itunes: apple, libraryArtists: artists)
+                                          itunes: apple, spotify: spotify,
+                                          libraryArtists: artists)
             prefetchTop(unified)
         }
         previewCandidates = apple.filter { $0.previewURL != nil }
@@ -423,15 +429,20 @@ struct SearchView: View {
         searchedQuery = q
         searchingOnline = false
         // 補完検索はスピナーを止めた後に（バッジだけ後から更新）
+        let primary: [(title: String, artist: String, duration: Double)] =
+            spotify.isEmpty
+            ? apple.map { ($0.title, $0.artist, $0.duration) }
+            : spotify.map { ($0.title, $0.artist, $0.duration) }
         let extra = await UnifiedSearch.enrichMissing(
-            itunes: apple, ytm: songs, qobuz: qobuz,
+            primary: primary, ytm: songs, qobuz: qobuz,
             qobuzActive: QobuzService.shared.isActive)
         guard q == query.trimmingCharacters(in: .whitespaces),
               !extra.ytm.isEmpty || !extra.qobuz.isEmpty else { return }
         songs += extra.ytm.filter { e in !songs.contains { $0.videoID == e.videoID } }
         qobuz += extra.qobuz.filter { e in !qobuz.contains { $0.id == e.id } }
         unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
-                                      itunes: apple, libraryArtists: artists)
+                                      itunes: apple, spotify: spotify,
+                                      libraryArtists: artists)
         searchCache[q] = unified
         prefetchTop(unified)
     }
