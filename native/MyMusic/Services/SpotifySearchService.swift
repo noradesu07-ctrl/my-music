@@ -1,11 +1,14 @@
 import Foundation
 
-/// Spotify検索（Web Player内部API pathfinder、匿名トークン）。
+/// Spotify検索（Web Player内部API pathfinder）。
 /// 公式Web APIは2026年2月以降Premium所有者の開発者アプリ必須＋検索10件制限で
-/// 使えないため、公開embedページの匿名トークン（ログイン不要・約25分寿命）で
+/// 使えないため、公開embedページのトークン（約25分寿命）で
 /// Web Playerそのものの検索ランキングを引く（2026-12-17実測）。
+/// 未連携時は匿名トークン。Spotify連携（学習のみ）時はembed取得に
+/// sp_dc cookieを付けて本人のトークンにし、検索をパーソナライズする。
+/// 読み取り専用クエリのみで、Spotify側への書き込みは一切しない。
 /// 非公式経路なので、失敗したら空を返して呼び出し側がiTunes JP主軸へ
-/// フォールバックする。アカウント（sp_dc）は使わない。
+/// フォールバックする。
 enum SpotifySearchService {
     struct STrack: Identifiable, Hashable {
         var id: String { uri }
@@ -23,23 +26,48 @@ enum SpotifySearchService {
         "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03"
     private static let hashDefaultsKey = "spotifySearchDesktopHash"
 
+    /// 認証モードでトークンを取っても匿名に戻った（sp_dc失効）時の通知。
+    static let credentialExpiredNotification =
+        Notification.Name("spotifyCredentialExpired")
+
     private static let lock = NSLock()
-    private static var cachedToken: (value: String, fetchedAt: Date)?
+    private static var cachedToken: (value: String, fetchedAt: Date,
+                                     authenticated: Bool)?
     private static var cache: [String: [STrack]] = [:]
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 4
         config.timeoutIntervalForResource = 6
+        // cookieは明示的に付けたものだけを使う（保存・自動送信はしない）
+        config.httpCookieStorage = nil
+        config.httpCookieAcceptPolicy = .never
         return URLSession(configuration: config)
     }()
+
+    /// 連携状態が変わったらトークン・検索キャッシュを破棄する。
+    static func invalidateCaches() {
+        lock.lock()
+        cachedToken = nil
+        cache.removeAll()
+        lock.unlock()
+    }
+
+    /// ログイン直後の検証：このsp_dcで本人のトークンが取れるか。
+    static func verifyCredential(spDc: String, spT: String?) async -> Bool {
+        guard let fetched = await fetchEmbedToken(spDc: spDc, spT: spT)
+        else { return false }
+        return !fetched.isAnonymous
+    }
 
     /// 失敗・タイムアウト時は空配列（フォールバックは呼び出し側）。
     /// 全体で約2.5秒を超えたら打ち切って検索表示を止めない。
     static func search(query: String, limit: Int = 30) async -> [STrack] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return [] }
-        lock.lock(); let hit = cache[q]; lock.unlock()
+        // 認証/匿名で並びが変わるのでキャッシュを分ける
+        let cacheKey = (SpotifyCredentialStore.load() != nil ? "auth:" : "anon:") + q
+        lock.lock(); let hit = cache[cacheKey]; lock.unlock()
         if let hit { return hit }
         let result = await withTaskGroup(of: [STrack]?.self) { group in
             group.addTask { await searchInternal(query: q, limit: limit) }
@@ -58,7 +86,7 @@ enum SpotifySearchService {
         if !result.isEmpty {
             lock.lock()
             if cache.count > 60 { cache.removeAll() }
-            cache[q] = result
+            cache[cacheKey] = result
             lock.unlock()
         }
         return result
@@ -118,23 +146,55 @@ enum SpotifySearchService {
     // MARK: - トークン
 
     private static func accessToken() async -> String? {
+        let credential = SpotifyCredentialStore.load()
         lock.lock()
         if let cached = cachedToken,
+           cached.authenticated == (credential != nil),
            Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
             lock.unlock()
             return cached.value
         }
         lock.unlock()
+        guard let fetched = await fetchEmbedToken(spDc: credential?.spDc,
+                                                  spT: credential?.spT)
+        else { return nil }
+        if credential != nil && fetched.isAnonymous {
+            // sp_dc失効。匿名検索へ静かにフォールバックし、再ログインを促す
+            NotificationCenter.default.post(
+                name: credentialExpiredNotification, object: nil)
+            lock.lock()
+            cachedToken = (fetched.token, Date(), false)
+            lock.unlock()
+            return fetched.token
+        }
+        lock.lock()
+        cachedToken = (fetched.token, Date(), credential != nil)
+        lock.unlock()
+        return fetched.token
+    }
+
+    /// embedページからトークンを取る。sp_dcを付けると本人のトークンになる。
+    private static func fetchEmbedToken(spDc: String?, spT: String?)
+        async -> (token: String, isAnonymous: Bool)? {
         guard let url = URL(string:
-            "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M"),
-              let (data, response) = try? await session.data(from: url),
+            "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M")
+        else { return nil }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        if let spDc {
+            var cookie = "sp_dc=\(spDc)"
+            if let spT, !spT.isEmpty { cookie += "; sp_t=\(spT)" }
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8),
               let token = firstCapture(in: html,
                                        pattern: "\"accessToken\":\"([^\"]+)\"")
         else { return nil }
-        lock.lock(); cachedToken = (token, Date()); lock.unlock()
-        return token
+        let isAnonymous = firstCapture(
+            in: html, pattern: "\"isAnonymous\":(true|false)") != "false"
+        return (token, isAnonymous)
     }
 
     private static func clearToken() {

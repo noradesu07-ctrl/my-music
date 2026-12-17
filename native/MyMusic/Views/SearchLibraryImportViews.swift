@@ -1953,6 +1953,7 @@ struct SettingsView: View {
                 compressionCard
                 volumeCard
                 QobuzSettingsCard()
+                SpotifySettingsCard()
                 backupCard
                 VStack(alignment: .leading, spacing: 6) {
                     Text("再生開始の計測")
