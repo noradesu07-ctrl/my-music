@@ -688,6 +688,11 @@ struct LibraryView: View {
     @State private var chip = "すべて"
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
+    @State private var showNewFolder = false
+    @State private var newFolderName = ""
+    @State private var showPlaylistImporter = false
+    @State private var exportFile: BackupFile? = nil
+    @State private var shareStatus = ""
     @State private var editTrack: Track? = nil
     @State private var showSettings = false
     @AppStorage("librarySort") private var sortRaw = "recent"
@@ -819,6 +824,38 @@ struct LibraryView: View {
                     if !newPlaylistName.isEmpty { library.createPlaylist(name: newPlaylistName) }
                     newPlaylistName = ""
                 }
+            }
+            .alert("新しいフォルダ", isPresented: $showNewFolder) {
+                TextField("名前", text: $newFolderName)
+                Button("キャンセル", role: .cancel) { newFolderName = "" }
+                Button("作成") {
+                    if !newFolderName.isEmpty { library.createFolder(name: newFolderName) }
+                    newFolderName = ""
+                }
+            }
+            .fileImporter(isPresented: $showPlaylistImporter,
+                          allowedContentTypes: [.json],
+                          allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    do {
+                        let imported = try PlaylistShare.importFile(url: url,
+                                                                    library: library)
+                        shareStatus = "「\(imported.playlistName)」を取り込んだよ"
+                            + "（紐付け\(imported.matched)曲"
+                            + (imported.addedStreaming > 0
+                               ? "・ストリーミング追加\(imported.addedStreaming)曲" : "")
+                            + (imported.skipped > 0
+                               ? "・音源なしで\(imported.skipped)曲スキップ" : "")
+                            + "）"
+                        Haptics.success()
+                    } catch {
+                        shareStatus = "取り込みに失敗：\(error.localizedDescription)"
+                        Haptics.error()
+                    }
+                }
+            }
+            .sheet(item: $exportFile) { file in
+                ShareSheet(items: [file.url])
             }
             .sheet(item: $editTrack) { track in
                 TrackEditView(track: track)
@@ -1015,43 +1052,238 @@ struct LibraryView: View {
             .opacity(0)
         }
         .plainRow()
-        ForEach(library.playlists) { playlist in
+        // フォルダ
+        ForEach(library.folders) { folder in
             HStack(spacing: 12) {
-                    PlaylistCoverView(playlist: playlist)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(playlist.name).foregroundStyle(.white)
-                        Text("\(playlist.trackIDs.count)曲")
-                            .font(.system(size: 13)).foregroundStyle(Theme.sub)
-                    }
-                    Spacer()
-                    if playlist.pinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.green)
-                    }
+                ZStack {
+                    Color.white.opacity(0.12)
+                    Image(systemName: "folder.fill").foregroundStyle(.white)
                 }
-                .frame(minHeight: 64)
-                .expandedHitArea(horizontal: 8, vertical: 4)
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(folder.name).foregroundStyle(.white)
+                    Text("\(library.playlists(in: folder).count)個のプレイリスト")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.sub)
+            }
+            .frame(minHeight: 64)
+            .expandedHitArea(horizontal: 8, vertical: 4)
             .background {
-                NavigationLink("") {
-                    PlaylistDetailView(title: playlist.name,
-                                       tracks: library.tracks(in: playlist),
-                                       playlist: playlist)
-                }
-                .opacity(0)
+                NavigationLink("") { FolderDetailView(folder: folder) }
+                    .opacity(0)
             }
             .plainRow()
             .contextMenu {
-                Button {
-                    if !library.togglePin(playlist) { Haptics.error() }
-                } label: {
-                    Label(playlist.pinned ? "ピン留めを外す" : "ピン留めする（最大4件）",
-                          systemImage: playlist.pinned ? "pin.slash" : "pin")
-                }
-                Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
-                    Label("プレイリストを削除", systemImage: "trash")
+                Button(role: .destructive) { library.deleteFolder(folder) } label: {
+                    Label("フォルダを削除（中のプレイリストは残る）", systemImage: "trash")
                 }
             }
+        }
+        ForEach(library.unfiledPlaylists) { playlist in
+            PlaylistRowView(playlist: playlist,
+                            onExport: { exportPlaylist(playlist) },
+                            onBlend: { other in
+                                PlaylistShare.blend(playlist, other, library: library)
+                                shareStatus = "Blendを作ったよ"
+                                Haptics.success()
+                            })
+                .plainRow()
+        }
+        // フォルダ作成・プレイリスト取り込み（共同編集の代替）
+        HStack(spacing: 12) {
+            Button { showNewFolder = true } label: {
+                Label("フォルダを作る", systemImage: "folder.badge.plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).frame(height: 40)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            Button { showPlaylistImporter = true } label: {
+                Label("プレイリストを取り込む", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).frame(height: 40)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            Spacer()
+        }
+        .plainRow()
+        if !shareStatus.isEmpty {
+            Text(shareStatus)
+                .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                .plainRow()
+        }
+    }
+
+    private func exportPlaylist(_ playlist: Playlist) {
+        do {
+            exportFile = BackupFile(
+                url: try PlaylistShare.exportFile(playlist: playlist, library: library))
+        } catch {
+            shareStatus = "書き出しに失敗：\(error.localizedDescription)"
+            Haptics.error()
+        }
+    }
+}
+
+/// プレイリスト1行（ライブラリ/フォルダ詳細で共通）
+struct PlaylistRowView: View {
+    @EnvironmentObject var library: LibraryStore
+    let playlist: Playlist
+    var onExport: () -> Void = {}
+    var onBlend: (Playlist) -> Void = { _ in }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PlaylistCoverView(playlist: playlist)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.name).foregroundStyle(.white)
+                Text("\(playlist.trackIDs.count)曲")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+            Spacer()
+            if playlist.pinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.green)
+            }
+        }
+        .frame(minHeight: 64)
+        .expandedHitArea(horizontal: 8, vertical: 4)
+        .background {
+            NavigationLink("") {
+                PlaylistDetailView(title: playlist.name,
+                                   tracks: library.tracks(in: playlist),
+                                   playlist: playlist)
+            }
+            .opacity(0)
+        }
+        .contextMenu {
+            PlaylistMenuItems(playlist: playlist,
+                              onExport: onExport, onBlend: onBlend)
+        }
+    }
+}
+
+/// プレイリストの長押しメニュー（ピン/書き出し/Blend/フォルダ移動/削除）
+struct PlaylistMenuItems: View {
+    @EnvironmentObject var library: LibraryStore
+    let playlist: Playlist
+    var onExport: () -> Void = {}
+    var onBlend: (Playlist) -> Void = { _ in }
+
+    var body: some View {
+        Button {
+            if !library.togglePin(playlist) { Haptics.error() }
+        } label: {
+            Label(playlist.pinned ? "ピン留めを外す" : "ピン留めする（最大4件）",
+                  systemImage: playlist.pinned ? "pin.slash" : "pin")
+        }
+        Button { onExport() } label: {
+            Label("書き出す（共有用ファイル）", systemImage: "square.and.arrow.up")
+        }
+        Menu {
+            ForEach(library.playlists.filter { $0.id != playlist.id }) { other in
+                Button(other.name) { onBlend(other) }
+            }
+        } label: {
+            Label("Blendを作る（混ぜる相手を選ぶ）", systemImage: "person.2")
+        }
+        Menu {
+            Button("フォルダなし") { library.movePlaylist(playlist, toFolder: nil) }
+            ForEach(library.folders) { folder in
+                Button(folder.name) {
+                    library.movePlaylist(playlist, toFolder: folder.id)
+                }
+            }
+        } label: {
+            Label("フォルダへ移動", systemImage: "folder")
+        }
+        Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
+            Label("プレイリストを削除", systemImage: "trash")
+        }
+    }
+}
+
+/// フォルダ詳細：中のプレイリスト一覧＋このフォルダへ新規作成
+struct FolderDetailView: View {
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: PlayerManager
+    let folder: PlaylistFolder
+    @State private var showNewPlaylist = false
+    @State private var newPlaylistName = ""
+    @State private var exportFile: BackupFile? = nil
+    @State private var shareStatus = ""
+
+    var body: some View {
+        List {
+            ForEach(library.playlists(in: folder)) { playlist in
+                PlaylistRowView(playlist: playlist,
+                                onExport: { exportPlaylist(playlist) },
+                                onBlend: { other in
+                                    PlaylistShare.blend(playlist, other,
+                                                        library: library)
+                                    shareStatus = "Blendを作ったよ"
+                                    Haptics.success()
+                                })
+                    .plainRow()
+            }
+            if library.playlists(in: folder).isEmpty {
+                EmptyStateView(title: "このフォルダはまだ空だよ")
+                    .plainRow()
+            }
+            if !shareStatus.isEmpty {
+                Text(shareStatus)
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    .plainRow()
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ScreenBackground())
+        .navigationTitle(folder.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showNewPlaylist = true } label: {
+                        Label("このフォルダにプレイリストを作る", systemImage: "plus")
+                    }
+                    Button(role: .destructive) { library.deleteFolder(folder) } label: {
+                        Label("フォルダを削除（中は残る）", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .alert("新しいプレイリスト", isPresented: $showNewPlaylist) {
+            TextField("名前", text: $newPlaylistName)
+            Button("キャンセル", role: .cancel) { newPlaylistName = "" }
+            Button("作成") {
+                if !newPlaylistName.isEmpty {
+                    library.createPlaylist(name: newPlaylistName, folderID: folder.id)
+                }
+                newPlaylistName = ""
+            }
+        }
+        .sheet(item: $exportFile) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private func exportPlaylist(_ playlist: Playlist) {
+        do {
+            exportFile = BackupFile(
+                url: try PlaylistShare.exportFile(playlist: playlist, library: library))
+        } catch {
+            shareStatus = "書き出しに失敗：\(error.localizedDescription)"
+            Haptics.error()
         }
     }
 }
@@ -1652,6 +1884,8 @@ struct SettingsView: View {
     @State private var showRestorePicker = false
     @State private var backupStatus = ""
     @AppStorage("lastLibraryBackupAt") private var lastBackupAt: Double = 0
+    @AppStorage("crossfadeSeconds") private var crossfadeSeconds: Double = 0
+    @AppStorage("gaplessEnabled") private var gapless = true
 
     var body: some View {
         ScrollView {
@@ -1692,6 +1926,26 @@ struct SettingsView: View {
                    isOn: $library.privateSession)
                 .font(.system(size: 14)).foregroundStyle(.white)
                 .tint(Theme.green).frame(minHeight: 44)
+            Toggle("ギャップレス（次曲を先読みして曲間を詰める）",
+                   isOn: $gapless)
+                .font(.system(size: 14)).foregroundStyle(.white)
+                .tint(Theme.green).frame(minHeight: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("クロスフェード")
+                        .font(.system(size: 14)).foregroundStyle(.white)
+                    Spacer()
+                    Text(crossfadeSeconds < 0.5
+                         ? "オフ"
+                         : "\(Int(crossfadeSeconds.rounded()))秒")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                Slider(value: $crossfadeSeconds, in: 0...12, step: 1)
+                    .tint(Theme.green)
+                Text("曲の終わりと次の曲の始まりを重ねてつなぐよ")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub)
+            }
+            .frame(minHeight: 44)
             if player.sleepTimerActive {
                 HStack {
                     Text(player.sleepAtTrackEnd

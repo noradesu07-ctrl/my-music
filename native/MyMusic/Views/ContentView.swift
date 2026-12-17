@@ -122,12 +122,41 @@ struct ContentView: View {
             if new != nil { Haptics.error() }
         }
         .tint(.white)
+        .onOpenURL { url in handleDeepLink(url) }
         .onAppear {
             player.onPlay = { library.recordPlay($0) }
             player.onHistory = { track, listened, completed in
                 library.recordHistory(track, listenedSeconds: listened,
                                       completed: completed)
             }
+        }
+    }
+
+    /// ウィジェット / ショートカットからの mymusic:// リンク
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme == "mymusic" else { return }
+        switch url.host {
+        case "play-liked":
+            let favorites = library.favorites
+            if let first = favorites.randomElement() {
+                player.shuffle = true
+                player.play(first, in: favorites)
+                setNowPlaying(true)
+            }
+        case "shuffle-library":
+            if let first = library.tracks.randomElement() {
+                player.shuffle = true
+                player.play(first, in: library.tracks)
+                setNowPlaying(true)
+            }
+        case "now-playing":
+            if player.current != nil { setNowPlaying(true) }
+        case "toggle":
+            if player.current != nil { player.toggle() }
+        case "next":
+            player.next()
+        default:
+            break
         }
     }
 

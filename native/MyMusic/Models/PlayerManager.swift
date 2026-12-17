@@ -5,6 +5,8 @@ import UIKit
 
 @MainActor
 final class PlayerManager: NSObject, ObservableObject {
+    /// App Intents / ディープリンクからも同じ実体を使う
+    static let shared = PlayerManager()
     @Published var current: Track? = nil
     @Published var isPlaying = false
     @Published var currentTime: Double = 0
@@ -55,6 +57,13 @@ final class PlayerManager: NSObject, ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var watchdogTask: Task<Void, Never>?
     private var streamRetryCount = 0
+    // クロスフェード（2系統プレイヤー）
+    private var fadeOutPlayer: AVPlayer? = nil
+    private var fadeOutAudioPlayer: AVAudioPlayer? = nil
+    private var crossfadeTask: Task<Void, Never>? = nil
+    private var crossfadeInVolume: Float = 1
+    private var crossfadingFromID: UUID? = nil
+    private var crossfadeStarting = false
     /// 音量タップの状態と、現在の曲のラウドネス（設定変更の即時反映用）
     private var volumeState: VolumeBoostState?
     private var currentLoudnessLUFS: Double?
@@ -321,6 +330,7 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func stopPlayback() {
+        cancelCrossfade()
         wantsPlay = false
         isPlaying = false
         isBuffering = false
@@ -362,6 +372,11 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func start(_ track: Track) {
+        if crossfadeStarting {
+            crossfadeStarting = false
+        } else {
+            cancelCrossfade()
+        }
         finalizeHistory(completed: false)
         recentTrackIDs.removeAll { $0 == track.id }
         recentTrackIDs.insert(track.id, at: 0)
@@ -418,6 +433,7 @@ final class PlayerManager: NSObject, ObservableObject {
                 currentLoudnessLUFS = track.loudnessLUFS
                 currentGainDB = 0
                 player = try? AVAudioPlayer(contentsOf: url)
+                player?.volume = crossfadeInVolume
                 player?.delegate = self
                 duration = player?.duration ?? track.duration
                 player?.play()
@@ -611,6 +627,7 @@ final class PlayerManager: NSObject, ObservableObject {
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         // AVPlayerを使い回す（毎回新規生成の初期化コストを避ける）
         let avPlayer = streamPlayer ?? AVPlayer()
+        avPlayer.volume = crossfadeInVolume
         avPlayer.replaceCurrentItem(with: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = false
         streamPlayer = avPlayer
@@ -731,6 +748,7 @@ final class PlayerManager: NSObject, ObservableObject {
 
     func toggle() {
         wantsPlay.toggle()
+        if !wantsPlay { cancelCrossfade() }
         if let streamPlayer {
             if wantsPlay {
                 streamPlayer.playImmediately(atRate: 1.0)
@@ -858,6 +876,11 @@ final class PlayerManager: NSObject, ObservableObject {
             // YouTubeのm4aはAVPlayerが曲長を約2倍に申告することがある
             // （366日が10:48表示等）。既知の曲長がある場合はそちらを正とし、
             // 実終了時刻で次曲へ進める（長い無音の間を作らない）。
+            let tickTrackID = current?.id
+            maybeStartCrossfade(position: t)
+            // クロスフェードで曲が切り替わったら、このtickの残りは旧曲の値なので捨てる
+            if current?.id != tickTrackID { return }
+            maybeGaplessPrefetch(position: t)
             if knownDuration > 0 {
                 duration = knownDuration
                 if wantsPlay, t.isFinite, t >= knownDuration - 0.3 {
@@ -871,6 +894,9 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let player {
             currentTime = player.currentTime
             if wantsPlay { accumulateListened(position: player.currentTime) }
+            let tickPosition = player.currentTime
+            maybeStartCrossfade(position: tickPosition)
+            maybeGaplessPrefetch(position: tickPosition)
         } else if wantsPlay {
             currentTime += 0.5
             if duration > 0, currentTime >= duration { handleEnded() }
@@ -933,6 +959,115 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        LiveActivityManager.shared.update(
+            title: current.title, artist: current.artist,
+            isPlaying: isPlaying, position: currentTime, duration: duration)
+    }
+
+    // MARK: - クロスフェード / ギャップレス
+    /// 次に再生される曲（クロスフェード・ギャップレス先読み用）。
+    /// Autoplay継続は対象外（曲が決まっていないため）。
+    private func deterministicNextTrack() -> Track? {
+        guard let current, !queue.isEmpty else { return nil }
+        if shuffle { return pickShuffled(excluding: current) }
+        if let i = queue.firstIndex(of: current), i + 1 < queue.count {
+            return queue[i + 1]
+        }
+        if repeatMode == 1 { return queue.first }
+        return nil
+    }
+
+    /// ギャップレス：終わり際にもう一度次曲を温める（先読みは曲開始時にも実施）。
+    /// クロスフェード有効時はそちらが次曲を先に鳴らすので何もしない。
+    private var gaplessPrefetchedFor: UUID? = nil
+    private func maybeGaplessPrefetch(position: Double) {
+        guard AppSettings.gapless, AppSettings.crossfadeSeconds <= 0,
+              wantsPlay, duration > 0, let current,
+              gaplessPrefetchedFor != current.id else { return }
+        let remaining = duration - position
+        guard remaining > 0, remaining <= 3 else { return }
+        guard let next = deterministicNextTrack(), next.id != current.id else { return }
+        gaplessPrefetchedFor = current.id
+        if let nextID = next.streamVideoID {
+            YouTubeService.prefetch(videoID: nextID)
+        }
+        if next.isStreaming, next.qobuzTrackID != nil, !AppSettings.dataSaver {
+            QobuzService.shared.prefetch(title: next.title, artist: next.artist,
+                                         album: next.album, duration: next.duration,
+                                         qobuzID: next.qobuzTrackID)
+        }
+    }
+
+    /// 曲の終わり際（設定秒数前）に次曲を別プレイヤーで鳴らし始め、
+    /// 音量を交差させる。手動の曲送りでは使わない。
+    private func maybeStartCrossfade(position: Double) {
+        let seconds = AppSettings.crossfadeSeconds
+        guard seconds > 0, wantsPlay, repeatMode != 2, !sleepAtTrackEnd,
+              duration > 10, let current,
+              crossfadingFromID != current.id else { return }
+        let remaining = duration - position
+        guard remaining <= seconds, remaining > 0.4 else { return }
+        guard let next = deterministicNextTrack(), next.id != current.id else { return }
+
+        crossfadingFromID = current.id
+        // 現在のプレイヤーをフェードアウト側へ切り離す。
+        // start()内のstopStreamが触らないよう、先に参照を移す
+        fadeOutPlayer = streamPlayer
+        streamPlayer = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if let streamEndObserver {
+            NotificationCenter.default.removeObserver(streamEndObserver)
+            self.streamEndObserver = nil
+        }
+        fadeOutAudioPlayer = player
+        fadeOutAudioPlayer?.delegate = nil
+        player = nil
+        crossfadeInVolume = 0
+        crossfadeStarting = true
+        start(next)
+
+        let total = remaining
+        crossfadeTask?.cancel()
+        crossfadeTask = Task { @MainActor [weak self] in
+            let steps = 25
+            for step in 1...steps {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(total / Double(steps) * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                let progress = Float(step) / Float(steps)
+                self.fadeOutPlayer?.volume = 1 - progress
+                self.fadeOutAudioPlayer?.volume = 1 - progress
+                self.crossfadeInVolume = progress
+                self.streamPlayer?.volume = progress
+                self.player?.volume = progress
+            }
+            guard let self else { return }
+            self.fadeOutPlayer?.pause()
+            self.fadeOutPlayer?.replaceCurrentItem(with: nil)
+            self.fadeOutPlayer = nil
+            self.fadeOutAudioPlayer?.stop()
+            self.fadeOutAudioPlayer = nil
+            self.crossfadeInVolume = 1
+            self.streamPlayer?.volume = 1
+            self.player?.volume = 1
+            self.crossfadingFromID = nil
+        }
+    }
+
+    /// クロスフェードを打ち切り、音量を通常へ戻す
+    private func cancelCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        fadeOutPlayer?.pause()
+        fadeOutPlayer?.replaceCurrentItem(with: nil)
+        fadeOutPlayer = nil
+        fadeOutAudioPlayer?.stop()
+        fadeOutAudioPlayer = nil
+        crossfadeInVolume = 1
+        streamPlayer?.volume = 1
+        player?.volume = 1
+        crossfadingFromID = nil
     }
 }
 

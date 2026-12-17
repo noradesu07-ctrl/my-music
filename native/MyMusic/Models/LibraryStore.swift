@@ -5,8 +5,11 @@ import ImageIO
 
 @MainActor
 final class LibraryStore: ObservableObject {
+    /// App Intents / ディープリンクからも同じ実体を使う
+    static let shared = LibraryStore()
     @Published var tracks: [Track] = []
     @Published var playlists: [Playlist] = []
+    @Published var folders: [PlaylistFolder] = []
     @Published var history: [PlayHistoryEntry] = []
     @Published var followedArtists: [FollowedArtist] = []
     /// プライベートセッション（フェーズ3で本格利用。ONの間は履歴・再生回数を記録しない）
@@ -23,6 +26,7 @@ final class LibraryStore: ObservableObject {
     }
     private var indexURL: URL { documentsURL.appendingPathComponent("library.json") }
     private var playlistsURL: URL { documentsURL.appendingPathComponent("playlists.json") }
+    private var foldersURL: URL { documentsURL.appendingPathComponent("folders.json") }
     private var historyURL: URL { documentsURL.appendingPathComponent("history.json") }
     private var followedURL: URL { documentsURL.appendingPathComponent("followedArtists.json") }
     var artworkDirectory: URL {
@@ -37,13 +41,17 @@ final class LibraryStore: ObservableObject {
         if let data = try? Data(contentsOf: indexURL),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             // v0.2以前のデモ曲（fileNameなし）は移行時に除去。初回起動は空ライブラリ
-            tracks = saved.filter { $0.fileName != nil }
+            tracks = saved.filter { $0.fileName != nil || $0.isStreaming }
         } else {
             tracks = []
         }
         if let data = try? Data(contentsOf: playlistsURL),
            let saved = try? JSONDecoder().decode([Playlist].self, from: data) {
             playlists = saved
+        }
+        if let data = try? Data(contentsOf: foldersURL),
+           let saved = try? JSONDecoder().decode([PlaylistFolder].self, from: data) {
+            folders = saved
         }
         if let data = try? Data(contentsOf: historyURL),
            let saved = try? JSONDecoder().decode([PlayHistoryEntry].self, from: data) {
@@ -58,6 +66,7 @@ final class LibraryStore: ObservableObject {
     func save() {
         if let data = try? JSONEncoder().encode(tracks) { try? data.write(to: indexURL) }
         if let data = try? JSONEncoder().encode(playlists) { try? data.write(to: playlistsURL) }
+        if let data = try? JSONEncoder().encode(folders) { try? data.write(to: foldersURL) }
     }
 
     private func saveHistory() {
@@ -121,9 +130,50 @@ final class LibraryStore: ObservableObject {
     var recentlyAdded: [Track] { tracks.sorted { $0.addedAt > $1.addedAt } }
 
     // MARK: - プレイリスト
-    func createPlaylist(name: String) {
-        playlists.append(Playlist(name: name))
+    @discardableResult
+    func createPlaylist(name: String, folderID: UUID? = nil) -> Playlist {
+        let playlist = Playlist(name: name, folderID: folderID)
+        playlists.append(playlist)
         save()
+        return playlist
+    }
+
+    // MARK: - プレイリストフォルダ
+    @discardableResult
+    func createFolder(name: String) -> PlaylistFolder {
+        let folder = PlaylistFolder(name: name)
+        folders.append(folder)
+        save()
+        return folder
+    }
+
+    /// フォルダを消しても中のプレイリストは消さない（フォルダなしへ戻す）
+    func deleteFolder(_ folder: PlaylistFolder) {
+        for i in playlists.indices where playlists[i].folderID == folder.id {
+            playlists[i].folderID = nil
+        }
+        folders.removeAll { $0.id == folder.id }
+        save()
+    }
+
+    func renameFolder(_ folder: PlaylistFolder, to name: String) {
+        guard let i = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+        folders[i].name = name
+        save()
+    }
+
+    func movePlaylist(_ playlist: Playlist, toFolder folderID: UUID?) {
+        guard let i = playlists.firstIndex(where: { $0.id == playlist.id }) else { return }
+        playlists[i].folderID = folderID
+        save()
+    }
+
+    func playlists(in folder: PlaylistFolder) -> [Playlist] {
+        playlists.filter { $0.folderID == folder.id }
+    }
+
+    var unfiledPlaylists: [Playlist] {
+        playlists.filter { $0.folderID == nil }
     }
 
     func deletePlaylist(_ playlist: Playlist) {

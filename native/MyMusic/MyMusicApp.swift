@@ -3,8 +3,8 @@ import SwiftUI
 @main
 struct MyMusicApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var player = PlayerManager()
-    @StateObject private var library = LibraryStore()
+    @StateObject private var player = PlayerManager.shared
+    @StateObject private var library = LibraryStore.shared
 
     init() {
         // ジャケット画像キャッシュを大きく（再表示を即時に）

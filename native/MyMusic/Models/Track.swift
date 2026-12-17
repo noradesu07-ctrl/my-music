@@ -109,13 +109,14 @@ struct Playlist: Identifiable, Codable, Hashable {
     var trackIDs: [UUID] = []
     var createdAt: Date = Date()
     var pinned: Bool = false   // ライブラリ上部にピン留め（最大4件）
+    var folderID: UUID? = nil  // 所属フォルダ（nil=フォルダなし）
 
-    enum CodingKeys: String, CodingKey { case id, name, trackIDs, createdAt, pinned }
+    enum CodingKeys: String, CodingKey { case id, name, trackIDs, createdAt, pinned, folderID }
 
     init(id: UUID = UUID(), name: String, trackIDs: [UUID] = [],
-         createdAt: Date = Date(), pinned: Bool = false) {
+         createdAt: Date = Date(), pinned: Bool = false, folderID: UUID? = nil) {
         self.id = id; self.name = name; self.trackIDs = trackIDs
-        self.createdAt = createdAt; self.pinned = pinned
+        self.createdAt = createdAt; self.pinned = pinned; self.folderID = folderID
     }
 
     // 旧playlists.json（pinnedなし）も読めるよう全項目decodeIfPresent
@@ -126,7 +127,15 @@ struct Playlist: Identifiable, Codable, Hashable {
         trackIDs = try c.decodeIfPresent([UUID].self, forKey: .trackIDs) ?? []
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
     }
+}
+
+/// プレイリストフォルダ（folders.json）
+struct PlaylistFolder: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var name: String
+    var createdAt: Date = Date()
 }
 
 /// 再生履歴1件（history.json）。曲が消えても表示できるようスナップショットを持つ

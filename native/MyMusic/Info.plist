@@ -39,5 +39,18 @@
 	<true/>
 	<key>UIRequiresFullScreen</key>
 	<true/>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.noradesu.mymusic</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mymusic</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

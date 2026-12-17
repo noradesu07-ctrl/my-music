@@ -77,6 +77,20 @@ enum AppSettings {
         return expensive ? qualityCellular : qualityWifi
     }
 
+    /// クロスフェード秒数（0=オフ、最大12秒）
+    static var crossfadeSeconds: Double {
+        get {
+            let v = UserDefaults.standard.object(forKey: "crossfadeSeconds") as? Double ?? 0
+            return min(max(v, 0), 12)
+        }
+        set { UserDefaults.standard.set(min(max(newValue, 0), 12), forKey: "crossfadeSeconds") }
+    }
+    /// ギャップレス：次曲を先読みして曲間を詰める（既定ON）
+    static var gapless: Bool {
+        get { bool("gaplessEnabled", default: true) }
+        set { setBool("gaplessEnabled", newValue) }
+    }
+
     /// 通信を伴う推薦取得をしてよいか
     static var canFetchRecommendations: Bool { !offlineMode && !dataSaver }
 }
