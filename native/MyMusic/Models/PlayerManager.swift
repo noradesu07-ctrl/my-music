@@ -65,6 +65,7 @@ final class PlayerManager: NSObject, ObservableObject {
         let db = VolumeSettings.gainDB(loudnessLUFS: currentLoudnessLUFS)
         currentGainDB = db
         volumeState?.setTargetGainDB(db, enabled: VolumeSettings.enabled)
+        volumeState?.setEQ(enabled: EQSettings.enabled, gainsDB: EQSettings.gainsDB)
     }
 
     override init() {
@@ -75,8 +76,97 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func play(_ track: Track, in list: [Track]) {
+        djMode = false
         queue = list
         start(track)
+        if shuffle { maybeInjectSmartShuffle(seed: track) }
+    }
+
+    // MARK: - Smart Shuffle / Fewer repeats / AI DJ
+    /// 直近に再生した曲ID（新しい順、最大30件）。Fewer repeatsの重み付け用
+    private var recentTrackIDs: [UUID] = []
+    private var smartShuffleInjectedFor: Set<UUID> = []
+    /// AI DJモード（推薦シーケンス再生中）
+    private(set) var djMode = false
+    private var djReasons: [UUID: String] = [:]
+    private var djTrackCount = 0
+    private let speechSynthesizer = AVSpeechSynthesizer()
+
+    /// シャッフル切替。ONにした時、Smart Shuffle有効なら関連曲を混ぜる
+    func toggleShuffle() {
+        shuffle.toggle()
+        if shuffle, let current {
+            maybeInjectSmartShuffle(seed: current)
+        }
+    }
+
+    /// Smart Shuffle：キューの合間（約3曲に1曲）にYTM関連曲を差し込む。
+    /// 既存曲の順序は変えない。オフライン/データセーバー時はしない。
+    private func maybeInjectSmartShuffle(seed: Track) {
+        guard AppSettings.smartShuffle, AppSettings.canFetchRecommendations,
+              !smartShuffleInjectedFor.contains(seed.id), queue.count >= 2
+        else { return }
+        smartShuffleInjectedFor.insert(seed.id)
+        let queueSnapshot = queue
+        Task { @MainActor [weak self] in
+            let related = await YouTubeMusicService.radioTracks(for: seed)
+            guard let self, self.shuffle, AppSettings.smartShuffle,
+                  self.queue == queueSnapshot || self.current?.id == seed.id
+            else { return }
+            let existingIDs = Set(self.queue.map(\.id))
+            let existingTitles = Set(self.queue.map {
+                $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
+            })
+            let fresh = related.filter { track in
+                !existingIDs.contains(track.id)
+                    && !existingTitles.contains(
+                        track.title.lowercased() + "\u{1}" + track.artist.lowercased())
+            }
+            guard !fresh.isEmpty, let currentIndex = self.queue.firstIndex(
+                where: { $0.id == self.current?.id }) else { return }
+            // 現在曲より後ろへ、3曲おきに最大8曲差し込む
+            var insertAt = currentIndex + 3
+            var inserted = 0
+            for track in fresh.prefix(8) {
+                insertAt = min(insertAt, self.queue.count)
+                self.queue.insert(track, at: insertAt)
+                inserted += 1
+                insertAt += 3
+            }
+            if inserted > 0 {
+                self.showQueueMessage("Smart Shuffle：似た曲を\(inserted)曲混ぜたよ")
+            }
+        }
+    }
+
+    /// AI DJ開始：推薦シーケンスを再生し、曲間に日本語TTSコメントを入れる
+    func startAIDJ(tracks: [Track], reasons: [UUID: String] = [:]) {
+        guard let first = tracks.first else { return }
+        queue = tracks
+        djReasons = reasons
+        djTrackCount = 0
+        shuffle = false
+        start(first)
+        djMode = true
+        speakDJComment(for: first, isFirst: true)
+    }
+
+    private func speakDJComment(for track: Track, isFirst: Bool) {
+        guard AppSettings.aiDJ else { return }
+        let reason = djReasons[track.id]
+        let text: String
+        if isFirst {
+            text = "AI DJです。まずは\(track.artist)で「\(track.title)」からいきましょう。"
+        } else if let reason {
+            text = "次は\(track.artist)の「\(track.title)」。\(reason)。"
+        } else {
+            text = "続いて\(track.artist)の「\(track.title)」です。"
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "ja-JP")
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.volume = 0.9
+        speechSynthesizer.speak(utterance)
     }
 
     // MARK: - キュー操作（曲行スワイプ用）
@@ -135,6 +225,7 @@ final class PlayerManager: NSObject, ObservableObject {
     // MARK: - 曲ラジオ / Autoplay
     /// 種曲を再生し、似た曲でキューを作る
     func startRadio(from track: Track) {
+        djMode = false
         autoplayFetchedFor.insert(track.id)   // 種曲でのAutoplay先読みと二重にしない
         play(track, in: [track])
         showQueueMessage("曲ラジオを準備中…")
@@ -272,6 +363,18 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func start(_ track: Track) {
         finalizeHistory(completed: false)
+        recentTrackIDs.removeAll { $0 == track.id }
+        recentTrackIDs.insert(track.id, at: 0)
+        if recentTrackIDs.count > 30 {
+            recentTrackIDs = Array(recentTrackIDs.prefix(30))
+        }
+        if djMode, AppSettings.aiDJ {
+            djTrackCount += 1
+            // 毎曲はうるさいので、数曲おきにだけ案内する
+            if djTrackCount > 1, djTrackCount % 3 == 1 {
+                speakDJComment(for: track, isFirst: false)
+            }
+        }
         pendingHistoryTrack = track
         listenedSeconds = 0
         lastTickPosition = 0
@@ -289,7 +392,12 @@ final class PlayerManager: NSObject, ObservableObject {
         streamError = nil
         streamQualityLabel = ""
         wantsPlay = true
-        if track.isStreaming {
+        if AppSettings.offlineMode, track.isStreaming {
+            isPlaying = false
+            wantsPlay = false
+            isBuffering = false
+            streamError = "オフラインモード中はストリーミング再生できないよ（設定で切り替えられる）"
+        } else if track.isStreaming {
             isPlaying = true
             isBuffering = true
             streamTask = Task { await startStream(track) }
@@ -320,8 +428,9 @@ final class PlayerManager: NSObject, ObservableObject {
             wantsPlay = false
         }
         startTimer()
-        // 次曲のストリームを先読みして曲送りを即時に
-        if let i = queue.firstIndex(of: track), i + 1 < queue.count {
+        // 次曲のストリームを先読みして曲送りを即時に（データセーバー時はしない）
+        if !AppSettings.dataSaver,
+           let i = queue.firstIndex(of: track), i + 1 < queue.count {
             let next = queue[i + 1]
             if let nextID = next.streamVideoID { YouTubeService.prefetch(videoID: nextID) }
             if next.isStreaming && next.qobuzTrackID != nil {
@@ -340,8 +449,10 @@ final class PlayerManager: NSObject, ObservableObject {
     private func startStream(_ track: Track) async {
         do {
             // Qobuzロスレスを並行で探す。見つかればFLAC、駄目ならYTM（待ちは最大3秒）
+            let skipQobuz = AppSettings.effectiveStreamingQuality == 0
             let qobuzTask = Task { @MainActor in
-                await QobuzService.shared.resolveForPlayback(
+                if skipQobuz { return nil as QobuzService.StreamInfo? }
+                return await QobuzService.shared.resolveForPlayback(
                     title: track.title, artist: track.artist, album: track.album,
                     duration: track.duration, qobuzID: track.qobuzTrackID)
             }
@@ -654,7 +765,7 @@ final class PlayerManager: NSObject, ObservableObject {
     func next() {
         guard let current, !queue.isEmpty else { return }
         if shuffle {
-            if let t = queue.randomElement() { start(t) }
+            if let t = pickShuffled(excluding: current) { start(t) }
             return
         }
         if let i = queue.firstIndex(of: current), i + 1 < queue.count {
@@ -666,6 +777,30 @@ final class PlayerManager: NSObject, ObservableObject {
         } else {
             stopPlayback()
         }
+    }
+
+    /// シャッフルの次曲選択。Fewer repeats有効時は直近再生した曲の
+    /// 重みを下げ、同じ曲ばかり続かないようにする。
+    private func pickShuffled(excluding current: Track) -> Track? {
+        let candidates = queue.filter { $0.id != current.id }
+        guard !candidates.isEmpty else { return queue.first }
+        guard AppSettings.fewerRepeats else { return candidates.randomElement() }
+        var weights: [Double] = []
+        for track in candidates {
+            if let position = recentTrackIDs.firstIndex(of: track.id) {
+                // 直近ほど強く避ける（直前=約1/12、10曲前=約1/2）
+                weights.append(1.0 / (1.0 + 11.0 * pow(0.75, Double(position))))
+            } else {
+                weights.append(1.0)
+            }
+        }
+        let total = weights.reduce(0, +)
+        var roll = Double.random(in: 0..<total)
+        for (index, weight) in weights.enumerated() {
+            roll -= weight
+            if roll <= 0 { return candidates[index] }
+        }
+        return candidates.last
     }
 
     func previous(forceTrack: Bool = false) {

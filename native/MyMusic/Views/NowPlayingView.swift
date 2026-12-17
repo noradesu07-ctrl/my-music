@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Translation
 
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
@@ -25,6 +26,7 @@ struct NowPlayingView: View {
     // 触覚トリガー
     @State private var playToggleCount = 0
     @State private var likeCount = 0
+    @AppStorage("canvasEnabled") private var canvasEnabled = true
 
     var body: some View {
         ZStack {
@@ -193,8 +195,39 @@ struct NowPlayingView: View {
                 .offset(x: jacketOffset)
                 .contentShape(Rectangle())
                 .simultaneousGesture(jacketSwipeGesture)
+            // Canvas代替：再生中だけジャケット上に光がゆっくり流れる
+            if canvasEnabled, player.isPlaying, !reduceMotion {
+                canvasOverlay(track)
+                    .offset(x: jacketOffset)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(height: 318)
+    }
+
+    /// Canvas代替のアニメーション（MVの代わりにジャケット色の光を流す）
+    private func canvasOverlay(_ track: Track) -> some View {
+        let palette = library.palette(for: track)
+        return TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            ZStack {
+                RadialGradient(
+                    colors: [palette.backgroundTop.opacity(0.55), .clear],
+                    center: .center, startRadius: 0, endRadius: 190)
+                    .offset(x: CGFloat(sin(t * 0.35)) * 90,
+                            y: CGFloat(cos(t * 0.27)) * 70)
+                RadialGradient(
+                    colors: [Color(hue: track.hue, saturation: 0.7, brightness: 0.9)
+                        .opacity(0.35), .clear],
+                    center: .center, startRadius: 0, endRadius: 150)
+                    .offset(x: CGFloat(cos(t * 0.22)) * 100,
+                            y: CGFloat(sin(t * 0.31)) * 80)
+            }
+            .frame(width: 318, height: 318)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .blendMode(.overlay)
+        }
+        .frame(width: 318, height: 318)
     }
 
     // 左=次、右=前。指に1:1追従、90pt超はラバーバンド、閾値越えで触覚1回。
@@ -495,7 +528,7 @@ struct NowPlayingView: View {
 
     private var controls: some View {
         HStack {
-            Button { Haptics.selection(); player.shuffle.toggle() } label: {
+            Button { Haptics.selection(); player.toggleShuffle() } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "shuffle")
                         .font(.system(size: 20))
@@ -798,6 +831,12 @@ struct LyricsFullView: View {
     @State private var playToggleCount = 0
     @State private var selectedLines: Set<Int> = []
     @State private var shareItem: ShareImageItem? = nil
+    @AppStorage("lyricsTranslationEnabled") private var translationEnabled = false
+    @State private var translatedLines: [Int: String] = [:]
+    @State private var translationConfig: TranslationSession.Configuration? = nil
+    @State private var translationTargetID = ""
+    @State private var translationMessage = ""
+
 
     /// 前/次ボタンで曲が変わっても追従する
     private var currentTrack: Track { player.current ?? track }
@@ -823,6 +862,13 @@ struct LyricsFullView: View {
                         .padding(.horizontal, 24)
                         .padding(.top, 2)
                 }
+                if translationEnabled, !translationMessage.isEmpty {
+                    Text(translationMessage)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24)
+                }
                 lyricsScroll
                 bottomBar
             }
@@ -831,6 +877,15 @@ struct LyricsFullView: View {
         .onChange(of: currentTrack.id) { _, _ in
             selectedLines = []
             autoScroll = true
+            translatedLines = [:]
+            translationMessage = ""
+            if translationEnabled { startTranslation() }
+        }
+        .onAppear {
+            if translationEnabled { startTranslation() }
+        }
+        .translationTask(translationConfig) { session in
+            await translateLyrics(session)
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.image])
@@ -868,6 +923,21 @@ struct LyricsFullView: View {
                     .frame(width: 44, height: 44).expandedHitArea(8)
             }
             .disabled(libraryTrack == nil)
+            Button {
+                Haptics.selection()
+                translationEnabled.toggle()
+                if translationEnabled {
+                    startTranslation()
+                } else {
+                    translatedLines = [:]
+                    translationMessage = ""
+                }
+            } label: {
+                Text("訳")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(translationEnabled ? Theme.green : .white)
+                    .frame(width: 44, height: 44).expandedHitArea(8)
+            }
             Button { shareCard() } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 18, weight: .semibold))
@@ -894,11 +964,21 @@ struct LyricsFullView: View {
                         }
                         ForEach(Array(currentTrack.adjustedLyrics.enumerated()),
                                 id: \.element.id) { index, line in
-                            Text(line.text)
-                                .font(.system(size: 28, weight: .bold)).tracking(-0.3)
-                                .foregroundStyle(selectedLines.contains(index)
-                                                 ? Theme.green
-                                                 : .white.opacity(opacity(for: index)))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(line.text)
+                                    .font(.system(size: 28, weight: .bold)).tracking(-0.3)
+                                    .foregroundStyle(selectedLines.contains(index)
+                                                     ? Theme.green
+                                                     : .white.opacity(opacity(for: index)))
+                                if translationEnabled,
+                                   let translated = translatedLines[index],
+                                   !translated.isEmpty {
+                                    Text(translated)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(Theme.green
+                                            .opacity(opacity(for: index)))
+                                }
+                            }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
                                 .background(selectedLines.contains(index)
@@ -987,6 +1067,56 @@ struct LyricsFullView: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
+    }
+
+    // MARK: - 歌詞翻訳（Apple Translation）
+    /// 日本語歌詞なら英語へ、それ以外は日本語へ。言語パックが無い場合は
+    /// システムのダウンロード案内が出る。
+    private func startTranslation() {
+        let text = currentTrack.adjustedLyrics.map(\.text).joined()
+            + currentTrack.plainLyrics
+        guard !text.isEmpty else {
+            translationMessage = "翻訳できる歌詞がありません"
+            return
+        }
+        let hasKana = text.unicodeScalars.contains {
+            (0x3040...0x30FF).contains($0.value)
+        }
+        let targetID = hasKana ? "en" : "ja"
+        translationMessage = "翻訳中…"
+        if translationConfig != nil, translationTargetID == targetID {
+            translationConfig?.invalidate()
+        } else {
+            translationTargetID = targetID
+            translationConfig = TranslationSession.Configuration(
+                source: nil,
+                target: Locale.Language(identifier: targetID))
+        }
+    }
+
+    private func translateLyrics(_ session: TranslationSession) async {
+        let lines = currentTrack.adjustedLyrics
+        guard translationEnabled, !lines.isEmpty else { return }
+        let trackID = currentTrack.id
+        do {
+            let joined = lines.map(\.text).joined(separator: "\n")
+            let response = try await session.translate(joined)
+            guard currentTrack.id == trackID else { return }
+            let parts = response.targetText
+                .components(separatedBy: "\n")
+            if parts.count == lines.count {
+                translatedLines = Dictionary(
+                    uniqueKeysWithValues: parts.enumerated().map { ($0.offset, $0.element) })
+                translationMessage = ""
+            } else {
+                // 行数が合わない場合は誤対応を避けて出さない
+                translatedLines = [:]
+                translationMessage = "翻訳の行数が合わなかったので表示しなかったよ"
+            }
+        } catch {
+            guard currentTrack.id == trackID else { return }
+            translationMessage = "翻訳できなかったよ（言語パックのダウンロードが必要かも）"
+        }
     }
 
     /// 選択行（無ければ現在行）で共有カード画像を作る

@@ -1138,6 +1138,9 @@ struct PlaylistDetailView: View {
                 Haptics.medium()
                 library.moveInPlaylist(playlist, from: source, to: destination)
             }
+            if let playlist {
+                PlaylistEnhanceSection(playlist: playlist)
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -1654,6 +1657,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 playbackCard
+                Phase3SettingsCards()
                 compressionCard
                 volumeCard
                 QobuzSettingsCard()

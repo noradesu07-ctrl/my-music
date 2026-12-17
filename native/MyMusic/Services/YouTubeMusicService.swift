@@ -427,11 +427,18 @@ enum YouTubeMusicService {
 final class NetworkMonitor: ObservableObject {
     static let shared = NetworkMonitor()
     @Published var isOnline = true
+    /// モバイル回線/従量制かどうか（音質設定の切替用）
+    @Published var isExpensive = false
     private let monitor = NWPathMonitor()
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in self?.isOnline = path.status == .satisfied }
+            let expensive = path.isExpensive || path.usesInterfaceType(.cellular)
+            UserDefaults.standard.set(expensive, forKey: "networkIsExpensive")
+            Task { @MainActor in
+                self?.isOnline = path.status == .satisfied
+                self?.isExpensive = expensive
+            }
         }
         monitor.start(queue: DispatchQueue(label: "network-monitor"))
     }

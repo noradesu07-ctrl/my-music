@@ -39,7 +39,13 @@ struct HomeView: View {
                     if !library.artistsWithNewReleases.isEmpty {
                         newReleasesShelf
                     }
-                    if library.tracks.isEmpty {
+                    if library.privateSession {
+                        Label("プライベートセッション中（履歴に残らない）",
+                              systemImage: "eye.slash")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.green)
+                    }
+                    if library.tracks.isEmpty && library.history.isEmpty {
                         EmptyStateView()
                     } else if chip == "お気に入り" {
                         if library.favorites.isEmpty {
@@ -53,8 +59,11 @@ struct HomeView: View {
                         shortcuts(tracks: library.tracks)
                         shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
                         shelf(title: "よく聴く曲", tracks: library.tracks.sorted { $0.playCount > $1.playCount })
+                    } else if library.tracks.isEmpty {
+                        DiscoveryShelfView()
                     } else {
                         shortcuts(tracks: library.tracks)
+                        DiscoveryShelfView()
                         if !library.recentlyPlayed.isEmpty {
                             shelf(title: "最近聴いた曲", tracks: library.recentlyPlayed)
                         }

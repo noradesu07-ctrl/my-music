@@ -342,7 +342,14 @@ enum YouTubeService {
     static func playbackChoices(videoID: String) async throws
         -> (primary: StreamChoice, fallback: StreamChoice?) {
         let choices = try await audioChoices(videoID: videoID)
-        if let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps }) {
+        let aacChoices = choices.filter { !$0.isOpus }
+        // 音質設定：節約=最も低いAAC、標準/高音質=最も高いAAC
+        // （OpusはAVPlayer再生が不安定なため従来通り使わない）
+        if AppSettings.effectiveStreamingQuality == 0,
+           let low = aacChoices.min(by: { $0.kbps < $1.kbps }) {
+            return (low, nil)
+        }
+        if let aac = aacChoices.max(by: { $0.kbps < $1.kbps }) {
             return (aac, nil)
         }
         return (choices.max(by: { qualityScore($0) < qualityScore($1) })!, nil)
@@ -353,6 +360,11 @@ enum YouTubeService {
     static func downloadChoices(videoID: String) async throws
         -> (primary: StreamChoice, fallback: StreamChoice?) {
         let choices = try await audioChoices(videoID: videoID)
+        // ダウンロード音質「節約」：最も低いAACだけを使う
+        if AppSettings.qualityDownload == 0,
+           let low = choices.filter({ !$0.isOpus }).min(by: { $0.kbps < $1.kbps }) {
+            return (low, nil)
+        }
         let primary = choices.max(by: { qualityScore($0) < qualityScore($1) })!
         if primary.isOpus {
             let fallback = choices.filter { !$0.isOpus }
