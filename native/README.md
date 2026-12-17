@@ -69,3 +69,5 @@ SPM依存：YouTubeKit（alexeichhorn、MIT）。
 - YouTube抽出はYouTube側の変更で壊れることがある（YouTubeKit更新で追随）
 - 取得音声はAAC 128kbps m4aが実質上限（OpusはAVFoundationで再生不可のため取らない）
 - App Store公開は想定せず、サイドロード個人利用前提
+
+- v0.34 build58: TabView廃止・自前タブ切替、再生画面全画面修正（Actions #93はランナー確保失敗でキャンセル、本追記で再実行）
