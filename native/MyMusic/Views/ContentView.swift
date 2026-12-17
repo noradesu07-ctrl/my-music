@@ -7,9 +7,6 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNowPlaying = false
     @State private var showQueue = false
-    /// 全画面を下スワイプ中の進捗（0...1）。背景の暗転解除に連動する
-    @State private var dismissProgress: CGFloat = 0
-    @Namespace private var playerNamespace
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
     /// 自前タブバー用（0ホーム 1ライブラリ 2取り込み 3検索）
@@ -19,11 +16,6 @@ struct ContentView: View {
     @State private var keyboardVisible = false
 
     var body: some View {
-        // GeometryReaderでルートをセーフエリア内に固定する。
-        // これが無いと、再生画面のignoresSafeAreaな背景に引っ張られて
-        // ZStack全体が画面いっぱいに広がり、下のコンテンツまで
-        // ステータスバー下へずれることがある。
-        GeometryReader { geo in
         ZStack {
             // TabViewは使わない。.toolbar(.hidden, for: .tabBar)をTabViewに付けても
             // システムタブバー（iOS 26のLiquid Glass浮遊バー）は消えず、
@@ -53,26 +45,6 @@ struct ContentView: View {
                 keyboardVisible = false
             }
 
-            // 全画面プレイヤーはシートではなくオーバーレイ
-            // （matchedGeometry遷移と下スワイプ閉じのため）
-            if showNowPlaying {
-                Color.black
-                    .opacity(0.45 * (1 - dismissProgress))
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                NowPlayingView(namespace: playerNamespace,
-                               reduceMotion: reduceMotion,
-                               dismissProgress: $dismissProgress,
-                               onClose: { setNowPlaying(false) })
-                    .environmentObject(player)
-                    .environmentObject(library)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // opacity遷移だと再生画面全体が半透明になって
-                    // 下のライブラリが透ける「残像」になる（v0.34実機）。
-                    // 不透明なカードが下からせり上がる動きにする。
-                    .transition(.move(edge: .bottom))
-            }
-
             // キュー追加などの小さな確認表示
             if let message = player.queueMessage {
                 VStack {
@@ -86,13 +58,11 @@ struct ContentView: View {
                                     in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                        .padding(.bottom, showNowPlaying ? 36 : (player.current != nil ? 146 : 74))
+                        .padding(.bottom, player.current != nil ? 146 : 74)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .allowsHitTesting(false)
             }
-        }
-        .frame(width: geo.size.width, height: geo.size.height)
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85),
                    value: player.queueMessage)
@@ -106,6 +76,17 @@ struct ContentView: View {
             QueueView()
                 .environmentObject(player)
                 .environmentObject(library)
+        }
+        // 再生画面はfullScreenCoverで提示する。オーバーレイ方式では
+        // 器がセーフエリア内サイズに拘束され、背景がステータスバー
+        // 領域に届かず上端に下画面がはみ出して見えた（v0.36実機）。
+        // システム提示なら本当に画面全体を覆う。
+        .fullScreenCover(isPresented: $showNowPlaying) {
+            NowPlayingView(reduceMotion: reduceMotion,
+                           onClose: { setNowPlaying(false) })
+                .environmentObject(player)
+                .environmentObject(library)
+                .preferredColorScheme(.dark)
         }
         // アーティスト/アルバムページ（曲メニュー・再生画面などから共通で開く）
         .sheet(item: $library.artistRequest) { request in
@@ -171,17 +152,11 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if let track = player.current {
                 MiniPlayerView(track: track,
-                               namespace: playerNamespace,
-                               expanded: showNowPlaying,
-                               reduceMotion: reduceMotion,
                                onTap: { setNowPlaying(true) },
                                onQueueTap: { showQueue = true })
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
                 .padding(.bottom, 6)
-                .opacity(showNowPlaying ? 0 : 1)
-                .animation(.easeOut(duration: 0.15), value: showNowPlaying)
-                .allowsHitTesting(!showNowPlaying)
             }
             HStack(spacing: 0) {
                 tabButton(0, "ホーム", "house", "house.fill")
@@ -259,13 +234,8 @@ struct ContentView: View {
     }
 
     private func setNowPlaying(_ show: Bool) {
-        let animation: Animation = reduceMotion
-            ? .easeInOut(duration: 0.25)
-            : .spring(response: 0.45, dampingFraction: 0.86)
-        withAnimation(animation) {
-            showNowPlaying = show
-            if !show { dismissProgress = 0 }
-        }
+        // 提示/収納のアニメーションはfullScreenCoverのシステム遷移に任せる
+        showNowPlaying = show
     }
 }
 
@@ -273,9 +243,6 @@ struct MiniPlayerView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     let track: Track
-    let namespace: Namespace.ID
-    let expanded: Bool
-    let reduceMotion: Bool
     var onTap: () -> Void = {}
     var onQueueTap: () -> Void = {}
     @State private var dragOffset: CGFloat = 0
@@ -292,8 +259,6 @@ struct MiniPlayerView: View {
             HStack(spacing: 10) {
                 JacketView(track: track, size: 38, radius: 7, flexible: true)
                     .frame(width: 38, height: 38)
-                    .matchedPlayer(id: "playerJacket", in: namespace,
-                                   isSource: !expanded, enabled: !reduceMotion)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))
@@ -304,7 +269,6 @@ struct MiniPlayerView: View {
                         .foregroundStyle(Theme.sub)
                         .lineLimit(1)
                 }
-                .opacity(expanded ? 0 : 1)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, minHeight: 52)

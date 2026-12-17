@@ -52,16 +52,6 @@ extension View {
             .padding(.horizontal, -horizontal)
             .padding(.vertical, -vertical)
     }
-    /// ミニ↔全画面のmatchedGeometry。Reduce Motion時は付けない（フェードのみ）。
-    @ViewBuilder
-    func matchedPlayer(id: String, in namespace: Namespace.ID,
-                       isSource: Bool, enabled: Bool) -> some View {
-        if enabled {
-            matchedGeometryEffect(id: id, in: namespace, isSource: isSource)
-        } else {
-            self
-        }
-    }
     /// 行全体（横幅いっぱい・最低高さ）をタップ可能にする
     func fullRowHitArea(minHeight: CGFloat = 58) -> some View {
         frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)

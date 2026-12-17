@@ -5,10 +5,9 @@ import Translation
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
-    let namespace: Namespace.ID
     let reduceMotion: Bool
-    /// 下スワイプ閉じの進捗（背景暗転の解除に親が連動させる）
-    @Binding var dismissProgress: CGFloat
+    /// 下スワイプ閉じの進捗（縮小・角丸の連動用、画面内完結）
+    @State private var dismissProgress: CGFloat = 0
     var onClose: () -> Void = {}
     @State private var showLyricsFull = false
     @State private var showQueue = false
@@ -30,6 +29,10 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
+            // 背景はZStackの先頭子として全画面に敷く。
+            // .background{}で付けると付ける先と同サイズに拘束され
+            // ステータスバー領域に届かない（Apple仕様、v0.36実機）。
+            background
             if let track = player.current {
                 ScrollView {
                     VStack(spacing: 18) {
@@ -71,10 +74,6 @@ struct NowPlayingView: View {
                 Text("再生中の曲がありません").foregroundStyle(.white)
             }
         }
-        // 背景は.backgroundで付ける。ZStack内の子にframe+ignoresSafeAreaを
-        // 付けても描画範囲はセーフエリア内のまま広がらず、ステータスバー
-        // 領域に下の画面がはみ出して見えた（v0.34実機）。
-        .background { background }
         // 下スワイプ進捗に連動：移動＋縮小＋角丸。
         // clipShapeは常時付けない。角丸0でもフレームで切り取られ、
         // 背景のignoresSafeAreaが無効になってステータスバー領域に
@@ -123,7 +122,11 @@ struct NowPlayingView: View {
         .onChange(of: pipeline.confirmToken) { _, _ in
             if pipeline.pendingTrack != nil { showImportConfirm = true }
         }
-        .onAppear { pipeline.playerSheetOpen = true }
+        .onAppear {
+            pipeline.playerSheetOpen = true
+            dismissOffsetY = 0
+            dismissProgress = 0
+        }
         .onDisappear { pipeline.playerSheetOpen = false }
         .fullScreenCover(isPresented: $showLyricsFull) {
             if let track = player.current {
@@ -136,6 +139,20 @@ struct NowPlayingView: View {
             QueueView()
                 .environmentObject(player)
                 .environmentObject(library)
+        }
+        // アーティスト/アルバムページはカバー内からも開けるようにする
+        // （fullScreenCover提示中はルート側のシートが出せないため）
+        .sheet(item: $library.artistRequest) { request in
+            NavigationStack { ArtistPageView(name: request.name) }
+                .environmentObject(player)
+                .environmentObject(library)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $library.albumRequest) { request in
+            NavigationStack { AlbumPageView(request: request) }
+                .environmentObject(player)
+                .environmentObject(library)
+                .preferredColorScheme(.dark)
         }
     }
 
@@ -159,9 +176,8 @@ struct NowPlayingView: View {
                 let dy = value.translation.height
                 let predicted = value.predictedEndTranslation.height
                 if dy > 120 || predicted > 280 {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        dismissOffsetY = 0
-                    }
+                    // offsetを戻さずそのまま閉じる。戻してから遷移すると
+                    // 一度上に戻ってから消える二段モーションになる。
                     onClose()
                 } else {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -189,8 +205,6 @@ struct NowPlayingView: View {
 
             JacketView(track: track, size: 318, radius: 14, flexible: true)
                 .frame(width: 318, height: 318)
-                .matchedPlayer(id: "playerJacket", in: namespace,
-                               isSource: true, enabled: !reduceMotion)
                 .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
                 .scaleEffect(1 - min(abs(jacketOffset) / 900, 0.04))
                 .offset(x: jacketOffset)
@@ -272,9 +286,7 @@ struct NowPlayingView: View {
                     .transition(.opacity)
             }
         }
-        // matchedGeometryEffectを付けると背景フレームがセーフエリア内に
-        // 拘束されて上端まで届かず下の画面が透けるため、背景には付けない
-        // （ジャケットのmatched遷移は維持）。背景は画面全体を覆う。
+        // fullScreenCover提示＋ignoresSafeAreaで画面全体を覆う
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.6), value: player.current?.id)
     }
