@@ -78,10 +78,14 @@ struct NowPlayingView: View {
                 Text("再生中の曲がありません").foregroundStyle(.white)
             }
         }
-        // 下スワイプ進捗に連動：移動＋縮小＋角丸
+        // 下スワイプ進捗に連動：移動＋縮小＋角丸。
+        // clipShapeは常時付けない。角丸0でもフレームで切り取られ、
+        // 背景のignoresSafeAreaが無効になってステータスバー領域に
+        // 下の画面がはみ出して見えた（v0.32/v0.33実機）。
+        // スワイプ中（進捗>0）だけカード状に切り取る。
         .scaleEffect(1 - dismissProgress * 0.06)
         .offset(y: dismissOffsetY)
-        .clipShape(RoundedRectangle(cornerRadius: dismissProgress * 28))
+        .modifier(DismissClip(progress: dismissProgress))
         .shadow(color: .black.opacity(0.4 * dismissProgress), radius: 16, y: 8)
         .simultaneousGesture(dismissGesture)
         .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
@@ -1161,5 +1165,19 @@ struct LyricsFullView: View {
     private func format(_ t: Double) -> String {
         let s = Int(t)
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// 下スワイプ中だけ角丸で切り取る。進捗0では何も付けない
+/// （常時clipShapeだと背景のignoresSafeAreaがフレームで切れて全画面にならない）
+private struct DismissClip: ViewModifier {
+    let progress: CGFloat
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if progress > 0 {
+            content.clipShape(RoundedRectangle(cornerRadius: progress * 28))
+        } else {
+            content
+        }
     }
 }
