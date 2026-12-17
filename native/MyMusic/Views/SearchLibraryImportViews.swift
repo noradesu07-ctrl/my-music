@@ -79,6 +79,9 @@ struct SearchView: View {
                         TextField("曲・アーティスト・歌詞を検索", text: $query)
                             .focused($searchFocused)
                             .foregroundStyle(.black)
+                            // ルートの.tint(.white)が効いて白地に白カーソルで
+                            // 見えなかった（v0.34実機）。カーソルは緑にする
+                            .tint(Theme.green)
                             .autocorrectionDisabled()
                             .onSubmit { saveRecent() }
                     }

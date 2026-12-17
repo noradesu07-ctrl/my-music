@@ -67,7 +67,10 @@ struct ContentView: View {
                     .environmentObject(player)
                     .environmentObject(library)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
+                    // opacity遷移だと再生画面全体が半透明になって
+                    // 下のライブラリが透ける「残像」になる（v0.34実機）。
+                    // 不透明なカードが下からせり上がる動きにする。
+                    .transition(.move(edge: .bottom))
             }
 
             // キュー追加などの小さな確認表示

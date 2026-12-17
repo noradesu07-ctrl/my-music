@@ -30,22 +30,16 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            background
             if let track = player.current {
                 ScrollView {
                     VStack(spacing: 18) {
                         topBar(track)
-                            .transition(.opacity)
                         jacket(track)
                         lyricsPreview(track)
                         titleRow(track)
-                            .transition(.opacity)
                         SeekBarView()
-                            .transition(.opacity)
                         controls
-                            .transition(.opacity)
                         queueSleepRow
-                            .transition(.opacity)
                         if track.isStreaming {
                             streamingActions(track)
                         }
@@ -62,7 +56,6 @@ struct NowPlayingView: View {
                             }
                         }
                         lyricsCard(track)
-                            .transition(.opacity)
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 12)
@@ -78,6 +71,10 @@ struct NowPlayingView: View {
                 Text("再生中の曲がありません").foregroundStyle(.white)
             }
         }
+        // 背景は.backgroundで付ける。ZStack内の子にframe+ignoresSafeAreaを
+        // 付けても描画範囲はセーフエリア内のまま広がらず、ステータスバー
+        // 領域に下の画面がはみ出して見えた（v0.34実機）。
+        .background { background }
         // 下スワイプ進捗に連動：移動＋縮小＋角丸。
         // clipShapeは常時付けない。角丸0でもフレームで切り取られ、
         // 背景のignoresSafeAreaが無効になってステータスバー領域に
@@ -278,7 +275,6 @@ struct NowPlayingView: View {
         // matchedGeometryEffectを付けると背景フレームがセーフエリア内に
         // 拘束されて上端まで届かず下の画面が透けるため、背景には付けない
         // （ジャケットのmatched遷移は維持）。背景は画面全体を覆う。
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.6), value: player.current?.id)
     }
