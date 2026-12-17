@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
@@ -9,6 +10,7 @@ struct NowPlayingView: View {
     @Binding var dismissProgress: CGFloat
     var onClose: () -> Void = {}
     @State private var showLyricsFull = false
+    @State private var showQueue = false
     @State private var showEdit = false
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
@@ -33,11 +35,14 @@ struct NowPlayingView: View {
                         topBar(track)
                             .transition(.opacity)
                         jacket(track)
+                        lyricsPreview(track)
                         titleRow(track)
                             .transition(.opacity)
                         SeekBarView()
                             .transition(.opacity)
                         controls
+                            .transition(.opacity)
+                        queueSleepRow
                             .transition(.opacity)
                         if track.isStreaming {
                             streamingActions(track)
@@ -121,7 +126,13 @@ struct NowPlayingView: View {
             if let track = player.current {
                 LyricsFullView(track: track, palette: library.palette(for: track))
                     .environmentObject(player)
+                    .environmentObject(library)
             }
+        }
+        .sheet(isPresented: $showQueue) {
+            QueueView()
+                .environmentObject(player)
+                .environmentObject(library)
         }
     }
 
@@ -253,15 +264,50 @@ struct NowPlayingView: View {
             }
             .buttonStyle(PressableStyle())
             Spacer()
-            VStack(spacing: 1) {
-                Text("再生中").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
-                Text(track.album.isEmpty ? track.title : track.album)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+            Button {
+                if !track.album.isEmpty {
+                    library.albumRequest = AlbumRequest(artist: track.artist,
+                                                        album: track.album,
+                                                        artworkURLString: track.artworkURLString)
+                }
+            } label: {
+                VStack(spacing: 1) {
+                    Text("再生中").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                    Text(track.album.isEmpty ? track.title : track.album)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .expandedHitArea(horizontal: 12, vertical: 8)
             }
+            .buttonStyle(.plain)
             Spacer()
             Menu {
+                Button { showQueue = true } label: { Label("キューを開く", systemImage: "list.bullet") }
+                Button { player.startRadio(from: track) } label: {
+                    Label("曲ラジオを開始", systemImage: "dot.radiowaves.left.and.right")
+                }
+                Button { library.artistRequest = ArtistRequest(name: track.artist) } label: {
+                    Label("アーティストを見る", systemImage: "person")
+                }
+                if !track.album.isEmpty {
+                    Button {
+                        library.albumRequest = AlbumRequest(artist: track.artist,
+                                                            album: track.album,
+                                                            artworkURLString: track.artworkURLString)
+                    } label: { Label("アルバムを見る", systemImage: "square.stack") }
+                }
+                Menu {
+                    ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
+                        Button("\(minutes)分後") { player.setSleepTimer(minutes: minutes) }
+                    }
+                    Button("曲が終わったら") { player.setSleepAtTrackEnd() }
+                    if player.sleepTimerActive {
+                        Button("タイマーを消す", role: .destructive) {
+                            player.setSleepTimer(minutes: nil)
+                        }
+                    }
+                } label: { Label("スリープタイマー", systemImage: "moon.zzz") }
                 Button { showEdit = true } label: { Label("曲を編集", systemImage: "pencil") }
                 Menu {
                     ForEach(library.playlists) { playlist in
@@ -356,10 +402,16 @@ struct NowPlayingView: View {
                     .font(.system(size: 22, weight: .bold)).tracking(-0.3)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(track.artist)
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
+                Button {
+                    library.artistRequest = ArtistRequest(name: track.artist)
+                } label: {
+                    Text(track.artist)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                        .expandedHitArea(horizontal: 8, vertical: 8)
+                }
+                .buttonStyle(.plain)
             }
             Spacer()
             Button {
@@ -378,6 +430,66 @@ struct NowPlayingView: View {
                 .expandedHitArea(10)
             }
             .buttonStyle(PressableStyle())
+        }
+    }
+
+    /// コントロール下：スリープ残り表示＋キューボタン
+    private var queueSleepRow: some View {
+        HStack {
+            if player.sleepAtTrackEnd {
+                Label("曲が終わったら止まるよ", systemImage: "moon.zzz.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.green)
+            } else if let remaining = player.sleepRemainingSeconds {
+                Label("あと\(sleepText(remaining))で止まるよ",
+                      systemImage: "moon.zzz.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.green)
+            }
+            Spacer()
+            Button { showQueue = true } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .expandedHitArea(8)
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .frame(height: 32)
+    }
+
+    private func sleepText(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded())
+        if s >= 3600 { return "\(s / 3600)時間\((s % 3600) / 60)分" }
+        if s >= 60 { return "\(s / 60)分\(s % 60)秒" }
+        return "\(s)秒"
+    }
+
+    /// ジャケット下の歌詞プレビュー（現在行＋次の行、タップで全画面）
+    @ViewBuilder
+    private func lyricsPreview(_ track: Track) -> some View {
+        let lines = track.adjustedLyrics
+        if !lines.isEmpty {
+            let active = activeIndex(in: track) ?? 0
+            Button { showLyricsFull = true } label: {
+                VStack(spacing: 3) {
+                    Text(lines[active].text.isEmpty ? "♪" : lines[active].text)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if active + 1 < lines.count {
+                        Text(lines[active + 1].text)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .expandedHitArea(horizontal: 8, vertical: 6)
+                .animation(.easeOut(duration: 0.25), value: active)
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -624,84 +736,283 @@ struct SeekBarView: View {
     }
 }
 
-struct LyricsFullView: View {
-    @EnvironmentObject var player: PlayerManager
-    @Environment(\.dismiss) private var dismiss
-    let track: Track
+struct ShareImageItem: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
+/// 歌詞共有カード（画像生成用）
+struct LyricsShareCard: View {
+    let lines: [String]
+    let title: String
+    let artist: String
     let palette: ArtworkPalette
-    @State private var autoScroll = true
-    @State private var playToggleCount = 0
+    let artwork: UIImage?
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [palette.fullscreenTop, .black],
                            startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 18) {
+                if let artwork {
+                    Image(uiImage: artwork)
+                        .resizable().scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 24, weight: .bold)).tracking(-0.3)
+                            .foregroundStyle(.white)
+                    }
+                }
+                Spacer()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white).lineLimit(1)
+                    Text(artist)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                    Text("MyMusic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.4))
+                        .padding(.top, 6)
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(width: 360, height: 450)
+    }
+}
+
+struct LyricsFullView: View {
+    @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let track: Track
+    let palette: ArtworkPalette
+    @State private var autoScroll = true
+    @State private var playToggleCount = 0
+    @State private var selectedLines: Set<Int> = []
+    @State private var shareItem: ShareImageItem? = nil
+
+    /// 前/次ボタンで曲が変わっても追従する
+    private var currentTrack: Track { player.current ?? track }
+    private var currentPalette: ArtworkPalette { library.palette(for: currentTrack) }
+    private var libraryTrack: Track? {
+        library.tracks.first { $0.id == currentTrack.id }
+    }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [currentPalette.fullscreenTop, .black],
+                           startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44).expandedHitArea(8)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(track.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                        Text(track.artist).font(.system(size: 13)).foregroundStyle(.white.opacity(0.65))
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(track.adjustedLyrics.enumerated()), id: \.element.id) { index, line in
-                                Text(line.text)
-                                    .font(.system(size: 28, weight: .bold)).tracking(-0.3)
-                                    .foregroundStyle(.white.opacity(opacity(for: index)))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .expandedHitArea(horizontal: 12, vertical: 10)
-                                    .id(index)
-                                    .onTapGesture {
-                                        Haptics.selection()
-                                        player.seek(to: line.time)
-                                        autoScroll = true
-                                    }
-                            }
-                        }
+                header
+                if !currentTrack.adjustedLyrics.isEmpty {
+                    Text(selectedLines.isEmpty
+                         ? "行をタップでその位置へ・長押しで選んで共有できるよ"
+                         : "\(selectedLines.count)行選択中（共有ボタンでカードを作るよ）")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.5))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 24)
-                        .padding(.vertical, 120)
-                    }
-                    .gesture(DragGesture().onChanged { _ in autoScroll = false })
-                    .onChange(of: activeIndex) { _, newValue in
-                        guard autoScroll, let newValue else { return }
-                        withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) {
-                            proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.38))
-                        }
-                    }
+                        .padding(.top, 2)
                 }
-
-                HStack(spacing: 16) {
-                    Text(format(player.currentTime))
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
-                    SeekBarView(showTimes: false)
-                    Button { playToggleCount += 1; player.toggle() } label: {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 24)).foregroundStyle(.white)
-                            .frame(width: 48, height: 48).expandedHitArea(8)
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                lyricsScroll
+                bottomBar
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
+        .onChange(of: currentTrack.id) { _, _ in
+            selectedLines = []
+            autoScroll = true
+        }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.image])
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44).expandedHitArea(8)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(currentTrack.title)
+                    .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(currentTrack.artist)
+                    .font(.system(size: 13)).foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                if let libraryTrack {
+                    Haptics.light()
+                    library.toggleLike(libraryTrack)
+                }
+            } label: {
+                Image(systemName: (libraryTrack?.liked ?? false) ? "heart.fill" : "heart")
+                    .font(.system(size: 19))
+                    .foregroundStyle(libraryTrack == nil
+                                     ? .white.opacity(0.3)
+                                     : ((libraryTrack?.liked ?? false) ? Theme.green : .white))
+                    .frame(width: 44, height: 44).expandedHitArea(8)
+            }
+            .disabled(libraryTrack == nil)
+            Button { shareCard() } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(currentTrack.adjustedLyrics.isEmpty
+                                     ? .white.opacity(0.3) : .white)
+                    .frame(width: 44, height: 44).expandedHitArea(8)
+            }
+            .disabled(currentTrack.adjustedLyrics.isEmpty)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var lyricsScroll: some View {
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        if currentTrack.adjustedLyrics.isEmpty {
+                            Text(currentTrack.plainLyrics.isEmpty
+                                 ? "歌詞がありません" : currentTrack.plainLyrics)
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ForEach(Array(currentTrack.adjustedLyrics.enumerated()),
+                                id: \.element.id) { index, line in
+                            Text(line.text)
+                                .font(.system(size: 28, weight: .bold)).tracking(-0.3)
+                                .foregroundStyle(selectedLines.contains(index)
+                                                 ? Theme.green
+                                                 : .white.opacity(opacity(for: index)))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(selectedLines.contains(index)
+                                            ? Color.white.opacity(0.10) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 8))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .expandedHitArea(horizontal: 12, vertical: 10)
+                                .id(index)
+                                .onTapGesture {
+                                    Haptics.selection()
+                                    player.seek(to: line.time)
+                                    autoScroll = true
+                                }
+                                .onLongPressGesture {
+                                    Haptics.medium()
+                                    if selectedLines.contains(index) {
+                                        selectedLines.remove(index)
+                                    } else if selectedLines.count < 6 {
+                                        selectedLines.insert(index)
+                                    }
+                                }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 120)
+                }
+                .gesture(DragGesture().onChanged { _ in autoScroll = false })
+                .onChange(of: activeIndex) { _, newValue in
+                    guard autoScroll, let newValue else { return }
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) {
+                        proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.38))
+                    }
+                }
+
+                if !autoScroll {
+                    Button {
+                        Haptics.selection()
+                        autoScroll = true
+                        if let activeIndex {
+                            withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) {
+                                proxy.scrollTo(activeIndex,
+                                               anchor: UnitPoint(x: 0.5, y: 0.38))
+                            }
+                        }
+                    } label: {
+                        Label("現在行へ", systemImage: "location.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .frame(height: 38)
+                            .background(.white, in: Capsule())
+                            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                            .expandedHitArea(horizontal: 4, vertical: 6)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: autoScroll)
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            Button { Haptics.selection(); player.previous(forceTrack: true) } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 20)).foregroundStyle(.white)
+                    .frame(width: 44, height: 48).expandedHitArea(6)
+            }
+            Text(format(player.currentTime))
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
+            SeekBarView(showTimes: false)
+            Button { playToggleCount += 1; player.toggle() } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 24)).foregroundStyle(.white)
+                    .frame(width: 48, height: 48).expandedHitArea(8)
+            }
+            Button { Haptics.selection(); player.next() } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 20)).foregroundStyle(.white)
+                    .frame(width: 44, height: 48).expandedHitArea(6)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+    }
+
+    /// 選択行（無ければ現在行）で共有カード画像を作る
+    private func shareCard() {
+        let lines = currentTrack.adjustedLyrics
+        guard !lines.isEmpty else { return }
+        let indices = selectedLines.isEmpty
+            ? [activeIndex ?? 0]
+            : selectedLines.sorted()
+        let texts = indices.compactMap { i in
+            lines.indices.contains(i) ? lines[i].text : nil
+        }.filter { !$0.isEmpty }
+        guard !texts.isEmpty else { return }
+        let card = LyricsShareCard(
+            lines: texts, title: currentTrack.title, artist: currentTrack.artist,
+            palette: currentPalette,
+            artwork: library.artworkImage(for: currentTrack, maxPixel: 256))
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 3
+        if let image = renderer.uiImage {
+            shareItem = ShareImageItem(image: image)
+        }
     }
 
     private var activeIndex: Int? {
-        track.adjustedLyrics.lastIndex { $0.time <= player.currentTime }
+        currentTrack.adjustedLyrics.lastIndex { $0.time <= player.currentTime }
     }
     private func distance(_ index: Int) -> Int {
         guard let activeIndex else { return 99 }

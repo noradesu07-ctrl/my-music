@@ -36,6 +36,9 @@ struct HomeView: View {
                         }
                     }
                     chips
+                    if !library.artistsWithNewReleases.isEmpty {
+                        newReleasesShelf
+                    }
                     if library.tracks.isEmpty {
                         EmptyStateView()
                     } else if chip == "お気に入り" {
@@ -68,6 +71,54 @@ struct HomeView: View {
             }
             .background(ScreenBackground())
             .navigationBarHidden(true)
+            .task { await library.checkNewReleases() }
+        }
+    }
+
+    /// フォロー中アーティストの新着アルバム
+    private var newReleasesShelf: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("フォロー中の新着")
+                .font(.system(size: 20, weight: .bold)).tracking(-0.3)
+                .foregroundStyle(.white)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(library.artistsWithNewReleases) { artist in
+                        Button {
+                            if let album = artist.newAlbumName {
+                                library.albumRequest = AlbumRequest(
+                                    artist: artist.name, album: album)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ZStack {
+                                    LinearGradient(
+                                        colors: [Theme.green.opacity(0.8),
+                                                 Theme.green.opacity(0.35)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing)
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 34))
+                                        .foregroundStyle(.black.opacity(0.7))
+                                }
+                                .frame(width: 148, height: 148)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                Text(artist.newAlbumName ?? "")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white).lineLimit(1)
+                                Text(artist.name)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub).lineLimit(1)
+                            }
+                            .frame(width: 148, alignment: .leading)
+                            .expandedHitArea(6)
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollClipDisabled()
         }
     }
 
@@ -101,6 +152,7 @@ struct HomeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
+                .contextMenu { TrackMenu(track: track) }
             }
         }
     }
@@ -117,6 +169,7 @@ struct HomeView: View {
                             ShelfCard(track: track)
                         }
                         .buttonStyle(PressableStyle())
+                        .contextMenu { TrackMenu(track: track) }
                     }
                 }
                 .padding(.vertical, 2)

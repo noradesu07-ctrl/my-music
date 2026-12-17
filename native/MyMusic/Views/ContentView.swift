@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNowPlaying = false
+    @State private var showQueue = false
     /// 全画面を下スワイプ中の進捗（0...1）。背景の暗転解除に連動する
     @State private var dismissProgress: CGFloat = 0
     @Namespace private var playerNamespace
@@ -27,9 +28,9 @@ struct ContentView: View {
                     MiniPlayerView(track: track,
                                    namespace: playerNamespace,
                                    expanded: showNowPlaying,
-                                   reduceMotion: reduceMotion) {
-                        setNowPlaying(true)
-                    }
+                                   reduceMotion: reduceMotion,
+                                   onTap: { setNowPlaying(true) },
+                                   onQueueTap: { showQueue = true })
                     .padding(.horizontal, 10)
                     .padding(.bottom, 84)  // タブバー(約64+余白)の上に浮かせ、ラベルと被らない
                     .opacity(showNowPlaying ? 0 : 1)
@@ -81,6 +82,24 @@ struct ContentView: View {
             ImportConfirmView(pipeline: pipeline)
                 .environmentObject(library)
         }
+        .sheet(isPresented: $showQueue) {
+            QueueView()
+                .environmentObject(player)
+                .environmentObject(library)
+        }
+        // アーティスト/アルバムページ（曲メニュー・再生画面などから共通で開く）
+        .sheet(item: $library.artistRequest) { request in
+            NavigationStack { ArtistPageView(name: request.name) }
+                .environmentObject(player)
+                .environmentObject(library)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $library.albumRequest) { request in
+            NavigationStack { AlbumPageView(request: request) }
+                .environmentObject(player)
+                .environmentObject(library)
+                .preferredColorScheme(.dark)
+        }
         .onChange(of: pipeline.confirmToken) { _, _ in
             if !pipeline.playerSheetOpen && pipeline.pendingTrack != nil {
                 showImportConfirm = true
@@ -103,7 +122,13 @@ struct ContentView: View {
             if new != nil { Haptics.error() }
         }
         .tint(.white)
-        .onAppear { player.onPlay = { library.recordPlay($0) } }
+        .onAppear {
+            player.onPlay = { library.recordPlay($0) }
+            player.onHistory = { track, listened, completed in
+                library.recordHistory(track, listenedSeconds: listened,
+                                      completed: completed)
+            }
+        }
     }
 
     private func setNowPlaying(_ show: Bool) {
@@ -119,11 +144,13 @@ struct ContentView: View {
 
 struct MiniPlayerView: View {
     @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
     let track: Track
     let namespace: Namespace.ID
     let expanded: Bool
     let reduceMotion: Bool
     var onTap: () -> Void = {}
+    var onQueueTap: () -> Void = {}
     @State private var dragOffset: CGFloat = 0
     @State private var didSwipe = false
     @State private var crossedThreshold = false
@@ -208,6 +235,17 @@ struct MiniPlayerView: View {
             .allowsHitTesting(false)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
+        .contextMenu {
+            Button { onQueueTap() } label: {
+                Label("キューを開く", systemImage: "list.bullet")
+            }
+            Button { player.startRadio(from: track) } label: {
+                Label("曲ラジオを開始", systemImage: "dot.radiowaves.left.and.right")
+            }
+            Button { library.artistRequest = ArtistRequest(name: track.artist) } label: {
+                Label("アーティストを見る", systemImage: "person")
+            }
+        }
     }
 
     private func controlButton(_ icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {

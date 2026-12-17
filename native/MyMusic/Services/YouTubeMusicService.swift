@@ -173,6 +173,108 @@ enum YouTubeMusicService {
         return result
     }
 
+    // MARK: - 曲ラジオ / Autoplay（RDAMVM）
+    /// 曲ラジオのキュー取得。nextにplaylistId=RDAMVM<videoId>を渡すと
+    /// 似た曲のプレイリストパネルが返る。先頭は種曲自身のことが多い。
+    static func radioQueue(videoID: String) async -> [Song] {
+        guard let json = try? await post(
+            endpoint: "next",
+            body: ["videoId": videoID,
+                   "playlistId": "RDAMVM\(videoID)",
+                   "isAudioOnly": true]) else { return [] }
+        var rows: [[String: Any]] = []
+        collectPlaylistRows(json, into: &rows)
+        var seen = Set<String>()
+        return rows.compactMap { parsePlaylistRow($0) }
+            .filter { seen.insert($0.videoID).inserted }
+    }
+
+    /// 種曲（ローカル曲でも可）からラジオ曲リストを作る。
+    /// streamVideoIDが無ければYTM検索で同じ曲を探して種にする。
+    static func radioTracks(for track: Track) async -> [Track] {
+        var seedID = track.streamVideoID
+        if seedID == nil {
+            let query = "\(track.artist) \(track.title)"
+                .trimmingCharacters(in: .whitespaces)
+            if let hit = try? await searchSongs(query: query), let first = hit.first {
+                seedID = first.videoID
+            }
+        }
+        guard let seedID else { return [] }
+        let songs = await radioQueue(videoID: seedID)
+        return songs.filter { $0.videoID != seedID }.map(\.track)
+    }
+
+    private static func collectPlaylistRows(_ object: Any,
+                                            into rows: inout [[String: Any]]) {
+        if let dict = object as? [String: Any] {
+            if let row = dict["playlistPanelVideoRenderer"] as? [String: Any] {
+                rows.append(row)
+            }
+            for value in dict.values { collectPlaylistRows(value, into: &rows) }
+        } else if let array = object as? [Any] {
+            for value in array { collectPlaylistRows(value, into: &rows) }
+        }
+    }
+
+    private static func parsePlaylistRow(_ row: [String: Any]) -> Song? {
+        guard let videoID = row["videoId"] as? String, !videoID.isEmpty
+        else { return nil }
+        let title = runsText(row["title"])
+        guard !title.isEmpty else { return nil }
+        // longBylineText: アーティスト • アルバム • 年
+        let byline = (row["longBylineText"] as? [String: Any])?["runs"]
+            as? [[String: Any]] ?? []
+        let parts = byline.compactMap { $0["text"] as? String }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0 != "•" && !$0.isEmpty }
+        var artist = "", album = ""
+        if parts.count > 0 { artist = parts[0] }
+        if parts.count > 1, Int(parts[1]) == nil { album = parts[1] }
+        let duration = parseDuration(runsText(row["lengthText"])) ?? 0
+        var artworkURL: URL? = nil
+        if let thumb = row["thumbnail"] as? [String: Any],
+           let thumbs = thumb["thumbnails"] as? [[String: Any]],
+           let urlString = thumbs.last?["url"] as? String {
+            artworkURL = URL(string: urlString.replacingOccurrences(
+                of: #"=w\d+-h\d+"#, with: "=w1080-h1080",
+                options: .regularExpression))
+        }
+        var song = Song(videoID: videoID, title: title, artist: artist,
+                        album: album, duration: duration, artworkURL: artworkURL)
+        song.thumbnailURL = artworkURL.flatMap {
+            URL(string: $0.absoluteString.replacingOccurrences(
+                of: "=w1080-h1080", with: "=w226-h226"))
+        }
+        return song
+    }
+
+    // MARK: - 検索サジェスト
+    static func searchSuggestions(query: String) async -> [String] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty,
+              let json = try? await post(
+                endpoint: "music/get_search_suggestions",
+                body: ["input": q]) else { return [] }
+        var out: [String] = []
+        collectSuggestions(json, into: &out)
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.lowercased()).inserted }
+            .filter { $0.localizedCaseInsensitiveCompare(q) != .orderedSame }
+    }
+
+    private static func collectSuggestions(_ object: Any, into out: inout [String]) {
+        if let dict = object as? [String: Any] {
+            if let renderer = dict["searchSuggestionRenderer"] as? [String: Any] {
+                let text = runsText(renderer["suggestion"])
+                if !text.isEmpty { out.append(text) }
+            }
+            for value in dict.values { collectSuggestions(value, into: &out) }
+        } else if let array = object as? [Any] {
+            for value in array { collectSuggestions(value, into: &out) }
+        }
+    }
+
     private static func runsText(_ value: Any?) -> String {
         guard let dict = value as? [String: Any],
               let runs = dict["runs"] as? [[String: Any]] else { return "" }

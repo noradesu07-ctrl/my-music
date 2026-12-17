@@ -7,12 +7,24 @@ import ImageIO
 final class LibraryStore: ObservableObject {
     @Published var tracks: [Track] = []
     @Published var playlists: [Playlist] = []
+    @Published var history: [PlayHistoryEntry] = []
+    @Published var followedArtists: [FollowedArtist] = []
+    /// プライベートセッション（フェーズ3で本格利用。ONの間は履歴・再生回数を記録しない）
+    @Published var privateSession: Bool =
+        UserDefaults.standard.bool(forKey: "privateSession") {
+        didSet { UserDefaults.standard.set(privateSession, forKey: "privateSession") }
+    }
+    /// アーティスト/アルバムページの表示リクエスト（ContentViewがシートで出す）
+    @Published var artistRequest: ArtistRequest? = nil
+    @Published var albumRequest: AlbumRequest? = nil
 
     var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
     private var indexURL: URL { documentsURL.appendingPathComponent("library.json") }
     private var playlistsURL: URL { documentsURL.appendingPathComponent("playlists.json") }
+    private var historyURL: URL { documentsURL.appendingPathComponent("history.json") }
+    private var followedURL: URL { documentsURL.appendingPathComponent("followedArtists.json") }
     var artworkDirectory: URL {
         let dir = documentsURL.appendingPathComponent("Artwork", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -33,11 +45,28 @@ final class LibraryStore: ObservableObject {
            let saved = try? JSONDecoder().decode([Playlist].self, from: data) {
             playlists = saved
         }
+        if let data = try? Data(contentsOf: historyURL),
+           let saved = try? JSONDecoder().decode([PlayHistoryEntry].self, from: data) {
+            history = saved
+        }
+        if let data = try? Data(contentsOf: followedURL),
+           let saved = try? JSONDecoder().decode([FollowedArtist].self, from: data) {
+            followedArtists = saved
+        }
     }
 
     func save() {
         if let data = try? JSONEncoder().encode(tracks) { try? data.write(to: indexURL) }
         if let data = try? JSONEncoder().encode(playlists) { try? data.write(to: playlistsURL) }
+    }
+
+    private func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) { try? data.write(to: historyURL) }
+    }
+    private func saveFollowed() {
+        if let data = try? JSONEncoder().encode(followedArtists) {
+            try? data.write(to: followedURL)
+        }
     }
 
     // MARK: - 曲操作
@@ -77,6 +106,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func recordPlay(_ track: Track) {
+        guard !privateSession else { return }
         guard let i = tracks.firstIndex(where: { $0.id == track.id }) else { return }
         tracks[i].playCount += 1
         tracks[i].lastPlayedAt = Date()
@@ -122,6 +152,117 @@ final class LibraryStore: ObservableObject {
 
     func tracks(in playlist: Playlist) -> [Track] {
         playlist.trackIDs.compactMap { id in tracks.first { $0.id == id } }
+    }
+
+    // MARK: - 再生履歴
+    /// 曲の再生が終わった/切り替わった時にPlayerManagerから呼ばれる。
+    /// 5秒未満しか聴いていない曲は履歴に残さない。
+    func recordHistory(_ track: Track, listenedSeconds: Double, completed: Bool) {
+        guard !privateSession else { return }
+        guard completed || listenedSeconds >= 5 else { return }
+        let entry = PlayHistoryEntry(
+            trackID: track.id, title: track.title, artist: track.artist,
+            album: track.album, artworkFileName: track.artworkFileName,
+            artworkURLString: track.artworkURLString,
+            streamVideoID: track.streamVideoID, hue: track.hue,
+            duration: track.duration, playedAt: Date(),
+            listenedSeconds: listenedSeconds, completed: completed)
+        history.insert(entry, at: 0)
+        if history.count > 500 { history = Array(history.prefix(500)) }
+        saveHistory()
+    }
+
+    func deleteHistoryEntry(_ entry: PlayHistoryEntry) {
+        history.removeAll { $0.id == entry.id }
+        saveHistory()
+    }
+
+    func clearHistory() {
+        history = []
+        saveHistory()
+    }
+
+    /// 履歴の曲をライブラリの実データへ解決（無ければスナップショット）
+    func track(for entry: PlayHistoryEntry) -> Track {
+        if let id = entry.trackID, let found = tracks.first(where: { $0.id == id }) {
+            return found
+        }
+        return entry.snapshotTrack
+    }
+
+    // MARK: - アーティストフォロー＋新着検出
+    func isFollowing(_ artist: String) -> Bool {
+        followedArtists.contains { $0.name == artist }
+    }
+
+    func toggleFollow(_ artist: String) {
+        let name = artist.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        if isFollowing(name) {
+            followedArtists.removeAll { $0.name == name }
+        } else {
+            followedArtists.append(FollowedArtist(name: name))
+            Task { await checkNewReleases(force: true) }
+        }
+        saveFollowed()
+    }
+
+    var artistsWithNewReleases: [FollowedArtist] {
+        followedArtists.filter { $0.newAlbumName != nil }
+    }
+
+    func markNewReleaseSeen(_ artist: String) {
+        guard let i = followedArtists.firstIndex(where: { $0.name == artist }) else { return }
+        if let new = followedArtists[i].newAlbumName {
+            followedArtists[i].lastKnownAlbum = new
+            followedArtists[i].newAlbumName = nil
+            saveFollowed()
+        }
+    }
+
+    /// フォロー中アーティストの最新アルバムをiTunes JPで確認し、
+    /// 前回と違うアルバムが出ていたら新着として記録する（6時間に1回まで）
+    func checkNewReleases(force: Bool = false) async {
+        guard !followedArtists.isEmpty else { return }
+        let last = UserDefaults.standard.double(forKey: "lastNewReleaseCheckAt")
+        if !force, Date().timeIntervalSince1970 - last < 6 * 3600 { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: "lastNewReleaseCheckAt")
+        for artist in followedArtists {
+            let albums = await MetadataService.albums(forArtist: artist.name)
+            guard let newest = albums.first else { continue }
+            guard let i = followedArtists.firstIndex(where: { $0.name == artist.name })
+            else { continue }
+            if let known = followedArtists[i].lastKnownAlbum {
+                if known != newest.name, followedArtists[i].newAlbumName != newest.name {
+                    followedArtists[i].newAlbumName = newest.name
+                }
+            } else {
+                // 初回は基準だけ記録（既存アルバムを新着扱いしない）
+                followedArtists[i].lastKnownAlbum = newest.name
+            }
+        }
+        saveFollowed()
+    }
+
+    // MARK: - ピン留め（最大4件）
+    var pinnedPlaylists: [Playlist] { playlists.filter(\.pinned) }
+    var sortedPlaylists: [Playlist] {
+        playlists.filter(\.pinned) + playlists.filter { !$0.pinned }
+    }
+
+    /// ピン留め切替。4件埋まっていて追加できない場合はfalse
+    @discardableResult
+    func togglePin(_ playlist: Playlist) -> Bool {
+        guard let i = playlists.firstIndex(where: { $0.id == playlist.id }) else { return false }
+        if playlists[i].pinned {
+            playlists[i].pinned = false
+        } else {
+            guard pinnedPlaylists.count < 4 else { return false }
+            playlists[i].pinned = true
+        }
+        save()
+        return true
     }
 
     /// プレイリスト内の並び替え（ListのonMove用）

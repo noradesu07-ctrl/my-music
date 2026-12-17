@@ -18,17 +18,51 @@ struct SearchView: View {
     @State private var searchCache: [String: [UnifiedSearch.Result]] = [:]
     @State private var showFavorites = false
     @State private var searchRetryToken = 0
+    @State private var suggestions: [String] = []
+    @State private var chartSongs: [ChartSong] = []
 
     private var recents: [String] {
         recentRaw.split(separator: "\n").map(String.init)
     }
     private var results: [Track] {
         guard !query.isEmpty else { return [] }
+        // 演算子: artist:名前 / album:名前 / title:名前 で絞り込み
+        let q = query.trimmingCharacters(in: .whitespaces)
+        for (prefix, keyPath) in [("artist:", \Track.artist),
+                                  ("album:", \Track.album),
+                                  ("title:", \Track.title)] {
+            if q.lowercased().hasPrefix(prefix) {
+                let term = String(q.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespaces)
+                guard !term.isEmpty else { return [] }
+                return library.tracks.filter {
+                    $0[keyPath: keyPath].localizedCaseInsensitiveContains(term)
+                }
+            }
+        }
         return library.tracks.filter {
             $0.title.localizedCaseInsensitiveContains(query) ||
             $0.artist.localizedCaseInsensitiveContains(query) ||
             $0.album.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    /// ローカル歌詞の全文検索（一致した行を添える）
+    private var lyricsResults: [(track: Track, line: LyricLine?)] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2 else { return [] }
+        var out: [(track: Track, line: LyricLine?)] = []
+        for track in library.tracks {
+            if let line = track.adjustedLyrics.first(where: {
+                $0.text.localizedCaseInsensitiveContains(q)
+            }) {
+                out.append((track: track, line: line))
+            } else if track.plainLyrics.localizedCaseInsensitiveContains(q) {
+                out.append((track: track, line: nil))
+            }
+            if out.count >= 10 { break }
+        }
+        return out
     }
 
     var body: some View {
@@ -50,31 +84,61 @@ struct SearchView: View {
                     .background(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
 
+                    if !query.isEmpty && !suggestions.isEmpty {
+                        suggestionsSection
+                    }
                     if query.isEmpty {
                         if !recents.isEmpty {
-                            Text("最近の検索").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                            HStack {
+                                Text("最近の検索").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                                Spacer()
+                                Button("全て消す") { recentRaw = "" }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.sub)
+                                    .expandedHitArea(horizontal: 10, vertical: 12)
+                            }
                             ForEach(recents, id: \.self) { term in
-                                Button { query = term } label: {
-                                    HStack {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                            .foregroundStyle(Theme.sub)
-                                        Text(term).foregroundStyle(.white)
-                                        Spacer()
+                                HStack(spacing: 4) {
+                                    Button { query = term } label: {
+                                        HStack {
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .foregroundStyle(Theme.sub)
+                                            Text(term).foregroundStyle(.white).lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .fullRowHitArea(minHeight: 48)
                                     }
-                                    .fullRowHitArea(minHeight: 48)
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        recentRaw = recents.filter { $0 != term }
+                                            .joined(separator: "\n")
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(Theme.sub)
+                                            .frame(width: 40, height: 44)
+                                            .expandedHitArea(6)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
+                        }
+                        if !chartSongs.isEmpty {
+                            chartSection
                         }
                         Text("すべて見る").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         categoryTiles
                         if showFavorites {
                             favoritesSection
                         }
-                    } else if results.isEmpty {
+                    } else if results.isEmpty && lyricsResults.isEmpty {
                         Text("ライブラリ内には「\(query)」がありません")
                             .foregroundStyle(Theme.sub)
                             .padding(.top, 24)
                     } else {
+                        if !lyricsResults.isEmpty {
+                            lyricsSection
+                        }
                         if let top = results.first {
                             Text("トップ結果").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                             Button { saveRecent(); player.play(top, in: results) } label: {
@@ -111,6 +175,12 @@ struct SearchView: View {
             .background(ScreenBackground())
             .navigationBarHidden(true)
             .task(id: "\(query)|\(searchRetryToken)") { await searchOnline() }
+            .task(id: "suggest|\(query)") { await fetchSuggestions() }
+            .task {
+                if chartSongs.isEmpty {
+                    chartSongs = await MetadataService.topSongsJP()
+                }
+            }
         }
     }
 
@@ -122,6 +192,27 @@ struct SearchView: View {
                 Text("曲")
                     .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                 if searchingOnline { ProgressView().tint(.white) }
+            }
+            if searchingOnline && unified.isEmpty && network.isOnline {
+                // スケルトン（読み込み中の骨組み）
+                ForEach(0..<5, id: \.self) { _ in
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.white.opacity(0.12))
+                            .frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color.white.opacity(0.12))
+                                .frame(width: 160, height: 13)
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color.white.opacity(0.08))
+                                .frame(width: 100, height: 11)
+                        }
+                        Spacer()
+                    }
+                    .frame(minHeight: 56)
+                    .redacted(reason: .placeholder)
+                }
             }
             if !network.isOnline {
                 Text("オフラインのためストリーミング検索は使えません。ライブラリの曲は再生できます")
@@ -185,6 +276,14 @@ struct SearchView: View {
                 .contextMenu {
                     Button { Haptics.selection(); player.playNext(result.track) } label: {
                         Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    }
+                    Button { player.startRadio(from: result.track) } label: {
+                        Label("曲ラジオを開始", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    Button {
+                        library.artistRequest = ArtistRequest(name: result.track.artist)
+                    } label: {
+                        Label("アーティストを見る", systemImage: "person")
                     }
                     Button { Haptics.selection(); player.addToQueue(result.track) } label: {
                         Label("キューに追加", systemImage: "text.append")
@@ -382,12 +481,135 @@ struct SearchView: View {
         .transition(.opacity)
     }
 
+    private func fetchSuggestions() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 1 else { suggestions = []; return }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled,
+              q == query.trimmingCharacters(in: .whitespaces) else { return }
+        let found = await YouTubeMusicService.searchSuggestions(query: q)
+        guard !Task.isCancelled,
+              q == query.trimmingCharacters(in: .whitespaces) else { return }
+        suggestions = Array(found.prefix(5))
+    }
+
+    private var suggestionsSection: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(suggestions, id: \.self) { suggestion in
+                Button { query = suggestion } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Theme.sub)
+                        Text(suggestion).foregroundStyle(.white).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.left")
+                            .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                    }
+                    .fullRowHitArea(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var lyricsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("歌詞").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+            ForEach(lyricsResults, id: \.track.id) { item in
+                Button {
+                    saveRecent()
+                    player.play(item.track, in: [item.track])
+                    if let line = item.line {
+                        let target = line.time
+                        let id = item.track.id
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 700_000_000)
+                            if player.current?.id == id {
+                                player.seek(to: max(target - 1, 0))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        JacketView(track: item.track, size: 44, radius: 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.line?.text ?? item.track.title)
+                                .foregroundStyle(.white).lineLimit(1)
+                            Text("\(item.track.title) ・ \(item.track.artist)")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.sub).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "quote.bubble")
+                            .foregroundStyle(Theme.sub)
+                    }
+                    .fullRowHitArea(minHeight: 56)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// 日本のトップソング（iTunes RSS）。タップでその曲を検索する
+    private var chartSection: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("日本のトップソング")
+                .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(chartSongs) { song in
+                        Button {
+                            query = "\(song.title) \(song.artist)"
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ZStack(alignment: .bottomLeading) {
+                                    if let url = song.artworkURL {
+                                        AsyncImage(url: url) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: { Theme.card }
+                                        .frame(width: 128, height: 128)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    } else {
+                                        Theme.card.frame(width: 128, height: 128)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    Text("\(song.rank)")
+                                        .font(.system(size: 22, weight: .black))
+                                        .foregroundStyle(.white)
+                                        .shadow(color: .black.opacity(0.7), radius: 4)
+                                        .padding(8)
+                                }
+                                Text(song.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white).lineLimit(1)
+                                Text(song.artist)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub).lineLimit(1)
+                            }
+                            .frame(width: 128, alignment: .leading)
+                            .expandedHitArea(6)
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollClipDisabled()
+        }
+    }
+
     private var categoryTiles: some View {
         let cats: [(String, Color)] = [
             ("J-Pop", Color(red: 0.14, green: 0.56, blue: 0.81)),
             ("バラード", Color(red: 0.47, green: 0.07, blue: 0.70)),
             ("ロック", Color(red: 0.88, green: 0.20, blue: 0.00)),
             ("お気に入り", Color(red: 0.08, green: 0.54, blue: 0.16)),
+            ("アニメ", Color(red: 0.85, green: 0.35, blue: 0.55)),
+            ("ヒップホップ", Color(red: 0.55, green: 0.35, blue: 0.10)),
+            ("K-Pop", Color(red: 0.65, green: 0.20, blue: 0.75)),
+            ("洋楽", Color(red: 0.10, green: 0.55, blue: 0.55)),
+            ("クラシック", Color(red: 0.35, green: 0.30, blue: 0.55)),
+            ("ジャズ", Color(red: 0.60, green: 0.45, blue: 0.15)),
         ]
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                          spacing: 12) {
@@ -432,11 +654,24 @@ struct TrackMenu: View {
         Button { Haptics.selection(); player.addToQueue(track) } label: {
             Label("キューに追加", systemImage: "text.append")
         }
+        Button { player.startRadio(from: track) } label: {
+            Label("曲ラジオを開始", systemImage: "dot.radiowaves.left.and.right")
+        }
+        Button { library.artistRequest = ArtistRequest(name: track.artist) } label: {
+            Label("アーティストを見る", systemImage: "person")
+        }
+        if !track.album.isEmpty {
+            Button {
+                library.albumRequest = AlbumRequest(artist: track.artist,
+                                                    album: track.album,
+                                                    artworkURLString: track.artworkURLString)
+            } label: { Label("アルバムを見る", systemImage: "square.stack") }
+        }
         Button { Haptics.light(); library.toggleLike(track) } label: {
             Label(track.liked ? "お気に入りから外す" : "お気に入りに追加", systemImage: "heart")
         }
         Menu {
-            ForEach(library.playlists) { playlist in
+            ForEach(library.sortedPlaylists) { playlist in
                 Button(playlist.name) { library.addToPlaylist(track, playlist: playlist) }
             }
         } label: { Label("プレイリストに追加", systemImage: "text.badge.plus") }
@@ -455,13 +690,49 @@ struct LibraryView: View {
     @State private var newPlaylistName = ""
     @State private var editTrack: Track? = nil
     @State private var showSettings = false
+    @AppStorage("librarySort") private var sortRaw = "recent"
+    @AppStorage("libraryGrid") private var gridMode = false
 
     private var shownTracks: [Track] {
+        let base: [Track]
         switch chip {
-        case "お気に入り": return library.favorites
-        case "最近追加": return library.recentlyAdded
-        default: return library.tracks
+        case "お気に入り": base = library.favorites
+        case "最近追加": base = library.recentlyAdded
+        default: base = library.tracks
         }
+        switch sortRaw {
+        case "title":
+            return base.sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+        case "artist":
+            return base.sorted {
+                let c = $0.artist.localizedStandardCompare($1.artist)
+                if c != .orderedSame { return c == .orderedAscending }
+                return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+        case "plays":
+            return base.sorted { $0.playCount > $1.playCount }
+        default:
+            return base.sorted { $0.addedAt > $1.addedAt }
+        }
+    }
+
+    private var artistNames: [String] {
+        Array(Set(library.tracks.map(\.artist).filter { !$0.isEmpty })).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+    private var albumKeys: [(artist: String, album: String)] {
+        var seen = Set<String>()
+        var out: [(String, String)] = []
+        for track in library.tracks where !track.album.isEmpty {
+            let key = track.artist + "\u{1}" + track.album
+            if seen.insert(key).inserted { out.append((track.artist, track.album)) }
+        }
+        return out.sorted {
+            $0.1.localizedStandardCompare($1.1) == .orderedAscending
+        }.map { (artist: $0.0, album: $0.1) }
     }
 
     var body: some View {
@@ -474,6 +745,16 @@ struct LibraryView: View {
                     .plainRow()
                 if chip == "プレイリスト" {
                     playlistRows
+                } else if chip == "アーティスト" {
+                    artistRows
+                } else if chip == "アルバム" {
+                    albumRows
+                } else if gridMode {
+                    gridRow
+                    if shownTracks.isEmpty {
+                        EmptyStateView(title: library.tracks.isEmpty ? "まだ曲がありません" : "ここには曲がありません")
+                            .plainRow()
+                    }
                 } else {
                     ForEach(shownTracks) { track in
                         Button { player.play(track, in: shownTracks) } label: {
@@ -554,6 +835,30 @@ struct LibraryView: View {
                 .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                 .foregroundStyle(.white)
             Spacer()
+            Menu {
+                ForEach([("recent", "最近追加"), ("title", "タイトル"),
+                         ("artist", "アーティスト"), ("plays", "再生回数")],
+                        id: \.0) { value, label in
+                    Button { sortRaw = value } label: {
+                        Label(label, systemImage: sortRaw == value
+                              ? "checkmark" : "arrow.up.arrow.down")
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            Button {
+                Haptics.selection()
+                gridMode.toggle()
+            } label: {
+                Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 20, weight: .semibold))
@@ -572,12 +877,115 @@ struct LibraryView: View {
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(["すべて", "プレイリスト", "お気に入り", "最近追加"], id: \.self) { name in
+                ForEach(["すべて", "プレイリスト", "お気に入り", "最近追加", "アーティスト", "アルバム"], id: \.self) { name in
                     ChipView(name: name, selected: chip == name) { chip = name }
                 }
             }
         }
         .padding(.vertical, 8)
+    }
+
+    /// グリッド表示（2列カード）
+    private var gridRow: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                            GridItem(.flexible(), spacing: 14)],
+                  spacing: 16) {
+            ForEach(shownTracks) { track in
+                Button { player.play(track, in: shownTracks) } label: {
+                    VStack(alignment: .leading, spacing: 7) {
+                        JacketView(track: track, size: 160, radius: 10, flexible: true)
+                            .aspectRatio(1, contentMode: .fit)
+                        Text(track.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(player.current == track ? Theme.green : .white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.sub).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .expandedHitArea(4)
+                }
+                .buttonStyle(PressableStyle())
+                .contextMenu { TrackMenu(track: track) }
+            }
+        }
+        .plainRow()
+    }
+
+    @ViewBuilder
+    private var artistRows: some View {
+        if artistNames.isEmpty && library.followedArtists.isEmpty {
+            EmptyStateView(title: "アーティストはまだいません")
+                .plainRow()
+        }
+        ForEach(artistNames, id: \.self) { name in
+            Button { library.artistRequest = ArtistRequest(name: name) } label: {
+                HStack(spacing: 12) {
+                    if let track = library.tracks.first(where: { $0.artist == name }) {
+                        JacketView(track: track, size: 52, radius: 26)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).foregroundStyle(.white).lineLimit(1)
+                        Text("\(library.tracks.filter { $0.artist == name }.count)曲")
+                            .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    }
+                    Spacer()
+                    if library.followedArtists.first(where: { $0.name == name })?
+                        .newAlbumName != nil {
+                        Text("新着")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6).frame(height: 18)
+                            .background(Theme.green).foregroundStyle(.black)
+                            .clipShape(Capsule())
+                    }
+                    if library.isFollowing(name) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.green)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                .frame(minHeight: 60)
+                .expandedHitArea(horizontal: 8, vertical: 4)
+            }
+            .buttonStyle(.plain)
+            .plainRow()
+        }
+    }
+
+    @ViewBuilder
+    private var albumRows: some View {
+        if albumKeys.isEmpty {
+            EmptyStateView(title: "アルバムはまだありません")
+                .plainRow()
+        }
+        ForEach(Array(albumKeys.enumerated()), id: \.offset) { _, key in
+            Button {
+                library.albumRequest = AlbumRequest(artist: key.artist, album: key.album)
+            } label: {
+                HStack(spacing: 12) {
+                    if let track = library.tracks.first(where: {
+                        $0.album == key.album && $0.artist == key.artist
+                    }) {
+                        JacketView(track: track, size: 52, radius: 5)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(key.album).foregroundStyle(.white).lineLimit(1)
+                        Text(key.artist)
+                            .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                .frame(minHeight: 60)
+                .expandedHitArea(horizontal: 8, vertical: 4)
+            }
+            .buttonStyle(.plain)
+            .plainRow()
+        }
     }
 
     @ViewBuilder
@@ -602,8 +1010,7 @@ struct LibraryView: View {
             .expandedHitArea(horizontal: 8, vertical: 4)
         .background {
             NavigationLink("") {
-                PlaylistDetailView(title: "お気に入り", tracks: library.favorites,
-                                   isFavorites: true)
+                LikedSongsView()
             }
             .opacity(0)
         }
@@ -617,6 +1024,11 @@ struct LibraryView: View {
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     }
                     Spacer()
+                    if playlist.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.green)
+                    }
                 }
                 .frame(minHeight: 64)
                 .expandedHitArea(horizontal: 8, vertical: 4)
@@ -630,6 +1042,12 @@ struct LibraryView: View {
             }
             .plainRow()
             .contextMenu {
+                Button {
+                    if !library.togglePin(playlist) { Haptics.error() }
+                } label: {
+                    Label(playlist.pinned ? "ピン留めを外す" : "ピン留めする（最大4件）",
+                          systemImage: playlist.pinned ? "pin.slash" : "pin")
+                }
                 Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
                     Label("プレイリストを削除", systemImage: "trash")
                 }
@@ -1235,6 +1653,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                playbackCard
                 compressionCard
                 volumeCard
                 QobuzSettingsCard()
@@ -1255,6 +1674,37 @@ struct SettingsView: View {
         .background(ScreenBackground())
         .navigationTitle("設定")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var playbackCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("再生")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Toggle("Autoplay（キューが終わったら似た曲を続ける）",
+                   isOn: $player.autoplayEnabled)
+                .font(.system(size: 14)).foregroundStyle(.white)
+                .tint(Theme.green).frame(minHeight: 44)
+            Toggle("プライベートセッション（履歴に残さない）",
+                   isOn: $library.privateSession)
+                .font(.system(size: 14)).foregroundStyle(.white)
+                .tint(Theme.green).frame(minHeight: 44)
+            if player.sleepTimerActive {
+                HStack {
+                    Text(player.sleepAtTrackEnd
+                         ? "スリープタイマー：曲が終わったら止まる"
+                         : "スリープタイマー作動中")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    Spacer()
+                    Button("消す") { player.setSleepTimer(minutes: nil) }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.green)
+                        .expandedHitArea(horizontal: 12, vertical: 12)
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private var volumeCard: some View {

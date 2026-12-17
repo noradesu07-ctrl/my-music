@@ -108,5 +108,75 @@ struct Playlist: Identifiable, Codable, Hashable {
     var name: String
     var trackIDs: [UUID] = []
     var createdAt: Date = Date()
+    var pinned: Bool = false   // ライブラリ上部にピン留め（最大4件）
+
+    enum CodingKeys: String, CodingKey { case id, name, trackIDs, createdAt, pinned }
+
+    init(id: UUID = UUID(), name: String, trackIDs: [UUID] = [],
+         createdAt: Date = Date(), pinned: Bool = false) {
+        self.id = id; self.name = name; self.trackIDs = trackIDs
+        self.createdAt = createdAt; self.pinned = pinned
+    }
+
+    // 旧playlists.json（pinnedなし）も読めるよう全項目decodeIfPresent
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        trackIDs = try c.decodeIfPresent([UUID].self, forKey: .trackIDs) ?? []
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+    }
+}
+
+/// 再生履歴1件（history.json）。曲が消えても表示できるようスナップショットを持つ
+struct PlayHistoryEntry: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var trackID: UUID? = nil
+    var title: String = ""
+    var artist: String = ""
+    var album: String = ""
+    var artworkFileName: String? = nil
+    var artworkURLString: String? = nil
+    var streamVideoID: String? = nil
+    var hue: Double = 0.6
+    var duration: Double = 0
+    var playedAt: Date = Date()
+    var listenedSeconds: Double = 0
+    var completed: Bool = false
+
+    var completionRate: Double {
+        duration > 0 ? min(listenedSeconds / duration, 1) : 0
+    }
+    /// 履歴から再生するための曲（ライブラリに無ければストリーミングとして復元）
+    var snapshotTrack: Track {
+        var t = Track(id: trackID ?? id, title: title, artist: artist,
+                      album: album, artworkFileName: artworkFileName,
+                      duration: duration, hue: hue)
+        t.streamVideoID = streamVideoID
+        t.artworkURLString = artworkURLString
+        return t
+    }
+}
+
+/// フォロー中アーティスト（followedArtists.json）
+struct FollowedArtist: Identifiable, Codable, Hashable {
+    var id: String { name }
+    var name: String
+    var followedAt: Date = Date()
+    var lastKnownAlbum: String? = nil   // 新着検出の基準
+    var newAlbumName: String? = nil     // 検出した新着（未確認）
+}
+
+/// アーティスト/アルバムページへの遷移リクエスト（ルートでシート表示）
+struct ArtistRequest: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+}
+struct AlbumRequest: Identifiable, Hashable {
+    var id: String { artist + "\u{1}" + album }
+    let artist: String
+    let album: String
+    var artworkURLString: String? = nil
 }
 

@@ -26,6 +26,23 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     var onPlay: ((Track) -> Void)? = nil
+    /// 再生終了/切替時に履歴記録用（曲, 聴いた秒数, 最後まで聴いたか）
+    var onHistory: ((Track, Double, Bool) -> Void)? = nil
+    /// Autoplay：キューが終わったら似た曲を続ける（既定ON）
+    @Published var autoplayEnabled: Bool =
+        UserDefaults.standard.object(forKey: "autoplayEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoplayEnabled, forKey: "autoplayEnabled") }
+    }
+    // スリープタイマー
+    @Published var sleepEndDate: Date? = nil
+    @Published var sleepAtTrackEnd = false
+    @Published var sleepRemainingSeconds: Double? = nil
+    // 履歴記録用：現在の曲で実際に聴いた秒数
+    private var pendingHistoryTrack: Track? = nil
+    private var listenedSeconds: Double = 0
+    private var lastTickPosition: Double = 0
+    private var autoplayFetchedFor: Set<UUID> = []
+    private var autoplayFetching = false
     private var player: AVAudioPlayer?
     private var streamPlayer: AVPlayer?
     private var streamEndObserver: NSObjectProtocol?
@@ -82,6 +99,160 @@ final class PlayerManager: NSObject, ObservableObject {
         showQueueMessage("次に再生するよ")
     }
 
+    // MARK: - キュー画面用操作
+    /// 現在の曲より後ろ（次に再生される曲たち）
+    var upcomingTracks: [Track] {
+        guard let current, let i = queue.firstIndex(of: current) else { return queue }
+        return Array(queue.dropFirst(i + 1))
+    }
+
+    func moveUpcoming(from source: IndexSet, to destination: Int) {
+        guard let current, let i = queue.firstIndex(of: current) else { return }
+        var upcoming = upcomingTracks
+        upcoming.move(fromOffsets: source, toOffset: destination)
+        queue = Array(queue.prefix(i + 1)) + upcoming
+    }
+
+    func removeUpcoming(atOffsets offsets: IndexSet) {
+        guard let current, let i = queue.firstIndex(of: current) else { return }
+        var upcoming = upcomingTracks
+        upcoming.remove(atOffsets: offsets)
+        queue = Array(queue.prefix(i + 1)) + upcoming
+    }
+
+    func playUpcoming(at index: Int) {
+        let upcoming = upcomingTracks
+        guard upcoming.indices.contains(index) else { return }
+        start(upcoming[index])
+    }
+
+    func clearUpcoming() {
+        guard let current, let i = queue.firstIndex(of: current) else { return }
+        queue = Array(queue.prefix(i + 1))
+        showQueueMessage("キューを空にしたよ")
+    }
+
+    // MARK: - 曲ラジオ / Autoplay
+    /// 種曲を再生し、似た曲でキューを作る
+    func startRadio(from track: Track) {
+        autoplayFetchedFor.insert(track.id)   // 種曲でのAutoplay先読みと二重にしない
+        play(track, in: [track])
+        showQueueMessage("曲ラジオを準備中…")
+        Task { @MainActor [weak self] in
+            let related = await YouTubeMusicService.radioTracks(for: track)
+            guard let self, self.current?.id == track.id else { return }
+            if related.isEmpty {
+                self.showQueueMessage("ラジオの曲が見つからなかったよ")
+                return
+            }
+            self.queue = [track] + Array(related.prefix(30))
+            self.showQueueMessage("曲ラジオを開始したよ")
+        }
+    }
+
+    /// キューの最後の曲を再生し始めたら、似た曲を先読みして末尾に足す。
+    /// 曲が終わる頃にはキューが伸びているので、途切れず続く。
+    private func maybePrefetchAutoplay(for track: Track) {
+        guard autoplayEnabled, repeatMode == 0, !shuffle,
+              let i = queue.firstIndex(of: track), i == queue.count - 1,
+              !autoplayFetchedFor.contains(track.id) else { return }
+        autoplayFetchedFor.insert(track.id)
+        Task { @MainActor [weak self] in
+            let related = await YouTubeMusicService.radioTracks(for: track)
+            guard let self, self.autoplayEnabled,
+                  self.current?.id == track.id, !related.isEmpty else { return }
+            let existing = Set(self.queue.compactMap(\.streamVideoID))
+            let fresh = related.filter { t in
+                guard let vid = t.streamVideoID else { return true }
+                return !existing.contains(vid)
+            }
+            self.queue.append(contentsOf: fresh.prefix(20))
+        }
+    }
+
+    /// キュー終了時のAutoplay継続（先読みが間に合わなかった場合）
+    private func continueWithAutoplay(from track: Track) {
+        guard !autoplayFetching else { return }
+        autoplayFetching = true
+        wantsPlay = true
+        isBuffering = true
+        showQueueMessage("似た曲を続けているよ")
+        Task { @MainActor [weak self] in
+            let related = await YouTubeMusicService.radioTracks(for: track)
+            guard let self else { return }
+            self.autoplayFetching = false
+            guard self.current?.id == track.id else { return }
+            let existing = Set(self.queue.compactMap(\.streamVideoID))
+            let fresh = related.filter { t in
+                guard let vid = t.streamVideoID else { return true }
+                return !existing.contains(vid)
+            }
+            guard let first = fresh.first else {
+                self.isBuffering = false
+                self.stopPlayback()
+                return
+            }
+            self.queue.append(contentsOf: fresh.prefix(20))
+            self.start(first)
+        }
+    }
+
+    // MARK: - スリープタイマー
+    func setSleepTimer(minutes: Int?) {
+        if let minutes {
+            sleepEndDate = Date().addingTimeInterval(Double(minutes) * 60)
+            sleepRemainingSeconds = Double(minutes) * 60
+            sleepAtTrackEnd = false
+            showQueueMessage("スリープタイマー：\(minutes)分後に止まるよ")
+        } else {
+            sleepEndDate = nil
+            sleepRemainingSeconds = nil
+            sleepAtTrackEnd = false
+            showQueueMessage("スリープタイマーを消したよ")
+        }
+    }
+
+    func setSleepAtTrackEnd() {
+        sleepEndDate = nil
+        sleepRemainingSeconds = nil
+        sleepAtTrackEnd = true
+        showQueueMessage("この曲が終わったら止まるよ")
+    }
+
+    var sleepTimerActive: Bool { sleepEndDate != nil || sleepAtTrackEnd }
+
+    private func fireSleepTimer() {
+        sleepEndDate = nil
+        sleepRemainingSeconds = nil
+        sleepAtTrackEnd = false
+        stopPlayback()
+        showQueueMessage("スリープタイマーで止めたよ")
+    }
+
+    private func stopPlayback() {
+        wantsPlay = false
+        isPlaying = false
+        isBuffering = false
+        streamPlayer?.pause()
+        player?.pause()
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - 履歴記録
+    private func finalizeHistory(completed: Bool) {
+        guard let track = pendingHistoryTrack else { return }
+        pendingHistoryTrack = nil
+        let rate = track.duration > 0 ? listenedSeconds / track.duration : 0
+        onHistory?(track, listenedSeconds, completed || rate >= 0.9)
+        listenedSeconds = 0
+    }
+
+    private func accumulateListened(position: Double) {
+        let delta = position - lastTickPosition
+        if delta > 0, delta < 2 { listenedSeconds += delta }
+        lastTickPosition = position
+    }
+
     private func showQueueMessage(_ message: String) {
         queueMessage = message
         queueMessageTask?.cancel()
@@ -100,6 +271,10 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func start(_ track: Track) {
+        finalizeHistory(completed: false)
+        pendingHistoryTrack = track
+        listenedSeconds = 0
+        lastTickPosition = 0
         tapAt = Date(); timingParts = []; firstSoundRecorded = false
         current = track
         currentTime = 0
@@ -156,6 +331,7 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         if !track.isStreaming { onPlay?(track) }
+        maybePrefetchAutoplay(for: track)
         updateNowPlayingInfo()
     }
 
@@ -466,6 +642,7 @@ final class PlayerManager: NSObject, ObservableObject {
     func seek(to time: Double) {
         let clamped = duration > 0 ? min(max(time, 0), duration) : max(time, 0)
         currentTime = clamped
+        lastTickPosition = clamped
         let time = clamped
         if let streamPlayer {
             streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
@@ -484,13 +661,10 @@ final class PlayerManager: NSObject, ObservableObject {
             start(queue[i + 1])
         } else if repeatMode == 1, let first = queue.first {
             start(first)
+        } else if autoplayEnabled {
+            continueWithAutoplay(from: current)
         } else {
-            wantsPlay = false
-            isPlaying = false
-            isBuffering = false
-            streamPlayer?.pause()
-            player?.pause()
-            updateNowPlayingInfo()
+            stopPlayback()
         }
     }
 
@@ -509,6 +683,14 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func tick() {
         syncPlaybackState()
+        if let sleepEndDate {
+            let remaining = sleepEndDate.timeIntervalSinceNow
+            sleepRemainingSeconds = max(remaining, 0)
+            if remaining <= 0 {
+                fireSleepTimer()
+                return
+            }
+        }
         if let streamPlayer {
             // ローカルファイルがAVPlayerで開けなかったら従来経路へ一度だけ逃がす
             if let current, !current.isStreaming, let name = current.fileName,
@@ -530,7 +712,10 @@ final class PlayerManager: NSObject, ObservableObject {
                 }
             }
             let t = streamPlayer.currentTime().seconds
-            if t.isFinite { currentTime = t }
+            if t.isFinite {
+                currentTime = t
+                if wantsPlay { accumulateListened(position: t) }
+            }
             if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {
                 firstSoundRecorded = true
                 markTiming("音開始")
@@ -550,6 +735,7 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         } else if let player {
             currentTime = player.currentTime
+            if wantsPlay { accumulateListened(position: player.currentTime) }
         } else if wantsPlay {
             currentTime += 0.5
             if duration > 0, currentTime >= duration { handleEnded() }
@@ -560,6 +746,11 @@ final class PlayerManager: NSObject, ObservableObject {
         // 終了通知とタイマー判定が重なっても二重に次曲へ進めない
         if let current, endedHandledFor == current.id { return }
         endedHandledFor = current?.id
+        finalizeHistory(completed: true)
+        if sleepAtTrackEnd {
+            fireSleepTimer()
+            return
+        }
         if repeatMode == 2, let current { start(current) } else { next() }
     }
 
