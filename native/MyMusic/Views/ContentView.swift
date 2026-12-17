@@ -21,14 +21,17 @@ struct ContentView: View {
             // システムタブバー（iOS 26のLiquid Glass浮遊バー）は隠し、
             // ミニプレイヤー＋自前ソリッドタブバーを一体化して下部に置く。
             // TabView自体は状態保持（検索文字列・スクロール・遷移）のため残す。
-            TabView(selection: $selectedTab) {
-                Tab("ホーム", systemImage: "house.fill", value: 0) { HomeView() }
-                Tab("ライブラリ", systemImage: "music.note.list", value: 1) { LibraryView() }
-                Tab("取り込み", systemImage: "square.and.arrow.down", value: 2) { ImportView() }
-                Tab("検索", systemImage: "magnifyingglass", value: 3) { SearchView() }
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            // safeAreaInsetをTabViewに付けても各タブ内のList/ScrollViewまで
+            // 下部インセットが伝わらず最後の曲がバーの下に隠れるため、
+            // VStackでコンテンツ領域自体をバーの上までに区切る。
+            VStack(spacing: 0) {
+                TabView(selection: $selectedTab) {
+                    Tab("ホーム", systemImage: "house.fill", value: 0) { HomeView() }
+                    Tab("ライブラリ", systemImage: "music.note.list", value: 1) { LibraryView() }
+                    Tab("取り込み", systemImage: "square.and.arrow.down", value: 2) { ImportView() }
+                    Tab("検索", systemImage: "magnifyingglass", value: 3) { SearchView() }
+                }
+                .toolbar(.hidden, for: .tabBar)
                 if !keyboardVisible {
                     bottomBar
                 }
@@ -55,6 +58,7 @@ struct ContentView: View {
                                onClose: { setNowPlaying(false) })
                     .environmentObject(player)
                     .environmentObject(library)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
             }
 
@@ -71,7 +75,7 @@ struct ContentView: View {
                                     in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                        .padding(.bottom, showNowPlaying ? 36 : (player.current != nil ? 172 : 100))
+                        .padding(.bottom, showNowPlaying ? 36 : (player.current != nil ? 146 : 74))
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .allowsHitTesting(false)
@@ -315,8 +319,6 @@ struct MiniPlayerView: View {
         .background {
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.98))
-                .matchedPlayer(id: "playerBackground", in: namespace,
-                               isSource: !expanded, enabled: !reduceMotion)
         }
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.35), radius: 6, y: 3)

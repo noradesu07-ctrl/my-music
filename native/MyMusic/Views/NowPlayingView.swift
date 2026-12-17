@@ -271,9 +271,11 @@ struct NowPlayingView: View {
                     .transition(.opacity)
             }
         }
+        // matchedGeometryEffectを付けると背景フレームがセーフエリア内に
+        // 拘束されて上端まで届かず下の画面が透けるため、背景には付けない
+        // （ジャケットのmatched遷移は維持）。背景は画面全体を覆う。
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
-        .matchedPlayer(id: "playerBackground", in: namespace,
-                       isSource: true, enabled: !reduceMotion)
         .animation(.easeInOut(duration: 0.6), value: player.current?.id)
     }
 
