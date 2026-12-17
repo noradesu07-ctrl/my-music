@@ -20,6 +20,7 @@ struct SearchView: View {
     @State private var searchRetryToken = 0
     @State private var suggestions: [String] = []
     @State private var chartSongs: [ChartSong] = []
+    @FocusState private var searchFocused: Bool
 
     private var recents: [String] {
         recentRaw.split(separator: "\n").map(String.init)
@@ -67,14 +68,16 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    Text("検索")
+                    Text("検索").id("tabTop")
                         .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.gray)
                         TextField("曲・アーティスト・歌詞を検索", text: $query)
+                            .focused($searchFocused)
                             .foregroundStyle(.black)
                             .autocorrectionDisabled()
                             .onSubmit { saveRecent() }
@@ -172,14 +175,31 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(ScreenBackground())
             .navigationBarHidden(true)
+            .onReceive(NotificationCenter.default.publisher(
+                for: .myMusicTabReselect)) { note in
+                if (note.object as? Int) == 3 {
+                    withAnimation { proxy.scrollTo("tabTop", anchor: .top) }
+                    searchFocused = true
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: .myMusicTabSelect)) { note in
+                if (note.object as? Int) == 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        searchFocused = true
+                    }
+                }
+            }
             .task(id: "\(query)|\(searchRetryToken)") { await searchOnline() }
             .task(id: "suggest|\(query)") { await fetchSuggestions() }
             .task {
                 if chartSongs.isEmpty {
                     chartSongs = await MetadataService.topSongsJP()
                 }
+            }
             }
         }
     }
@@ -742,9 +762,10 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             // 曲行スワイプアクションのためListを使う（見た目はplainで従来通り）
             List {
-                headerRow
+                headerRow.id("tabTop")
                     .plainRow()
                 chips
                     .plainRow()
@@ -863,11 +884,21 @@ struct LibraryView: View {
                     .environmentObject(player)
             }
             .navigationDestination(isPresented: $showSettings) { SettingsView() }
+            .onReceive(NotificationCenter.default.publisher(
+                for: .myMusicTabReselect)) { note in
+                if (note.object as? Int) == 1 {
+                    withAnimation { proxy.scrollTo("tabTop", anchor: .top) }
+                }
+            }
+            }
         }
     }
 
     private var headerRow: some View {
-        HStack {
+        // 注意：Listの1行にスタイル未指定のボタンが複数あると、
+        // どれを押しても全ボタンが同時発火する（設定と＋が競合した原因）。
+        // 全ボタンに.buttonStyle(.borderless)を付け、ヒット領域も重ねない。
+        HStack(spacing: 4) {
             Text("ライブラリ")
                 .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                 .foregroundStyle(.white)
@@ -887,6 +918,7 @@ struct LibraryView: View {
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
             Button {
                 Haptics.selection()
                 gridMode.toggle()
@@ -896,18 +928,21 @@ struct LibraryView: View {
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
             Button { showNewPlaylist = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44).expandedHitArea(8)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
         }
     }
 
@@ -1459,9 +1494,10 @@ struct ImportView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("取り込み")
+                    Text("取り込み").id("tabTop")
                         .font(.system(size: 24, weight: .bold)).tracking(-0.3)
                         .foregroundStyle(.white)
 
@@ -1570,8 +1606,15 @@ struct ImportView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(ScreenBackground())
             .navigationBarHidden(true)
+            .onReceive(NotificationCenter.default.publisher(
+                for: .myMusicTabReselect)) { note in
+                if (note.object as? Int) == 2 {
+                    withAnimation { proxy.scrollTo("tabTop", anchor: .top) }
+                }
+            }
             .confirmationDialog("タグ情報・歌詞を取り込みますか？",
                                 isPresented: $showMetadataChoice,
                                 titleVisibility: .visible) {
@@ -1599,6 +1642,7 @@ struct ImportView: View {
                         showMetadataChoice = true
                     }
                 }
+            }
             }
         }
     }

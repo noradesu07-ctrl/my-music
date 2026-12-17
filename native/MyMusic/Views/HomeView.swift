@@ -16,8 +16,10 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    Color.clear.frame(height: 1).id("tabTop")
                     HStack(spacing: 12) {
                         ZStack {
                             Circle().fill(Theme.green).frame(width: 32, height: 32)
@@ -81,6 +83,13 @@ struct HomeView: View {
             .background(ScreenBackground())
             .navigationBarHidden(true)
             .task { await library.checkNewReleases() }
+            .onReceive(NotificationCenter.default.publisher(
+                for: .myMusicTabReselect)) { note in
+                if (note.object as? Int) == 0 {
+                    withAnimation { proxy.scrollTo("tabTop", anchor: .top) }
+                }
+            }
+            }
         }
     }
 

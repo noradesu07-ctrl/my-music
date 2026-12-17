@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var player: PlayerManager
@@ -11,32 +12,34 @@ struct ContentView: View {
     @Namespace private var playerNamespace
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
+    /// 自前タブバー用（0ホーム 1ライブラリ 2取り込み 3検索）
+    @State private var selectedTab = 0
+    @State private var keyboardVisible = false
 
     var body: some View {
         ZStack {
-            TabView {
-                Tab("ホーム", systemImage: "house.fill") { HomeView() }
-                Tab("検索", systemImage: "magnifyingglass", role: .search) { SearchView() }
-                Tab("ライブラリ", systemImage: "music.note.list") { LibraryView() }
-                Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
+            // システムタブバー（iOS 26のLiquid Glass浮遊バー）は隠し、
+            // ミニプレイヤー＋自前ソリッドタブバーを一体化して下部に置く。
+            // TabView自体は状態保持（検索文字列・スクロール・遷移）のため残す。
+            TabView(selection: $selectedTab) {
+                Tab("ホーム", systemImage: "house.fill", value: 0) { HomeView() }
+                Tab("ライブラリ", systemImage: "music.note.list", value: 1) { LibraryView() }
+                Tab("取り込み", systemImage: "square.and.arrow.down", value: 2) { ImportView() }
+                Tab("検索", systemImage: "magnifyingglass", value: 3) { SearchView() }
             }
-            .tabBarMinimizeBehavior(.never)
-            // tabViewBottomAccessoryはLiquid Glass側がタップを吸って
-            // 再生/停止ボタンが誤判定されるため、自前オーバーレイにする
+            .toolbar(.hidden, for: .tabBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let track = player.current {
-                    MiniPlayerView(track: track,
-                                   namespace: playerNamespace,
-                                   expanded: showNowPlaying,
-                                   reduceMotion: reduceMotion,
-                                   onTap: { setNowPlaying(true) },
-                                   onQueueTap: { showQueue = true })
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 84)  // タブバー(約64+余白)の上に浮かせ、ラベルと被らない
-                    .opacity(showNowPlaying ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: showNowPlaying)
-                    .allowsHitTesting(!showNowPlaying)
+                if !keyboardVisible {
+                    bottomBar
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
             }
 
             // 全画面プレイヤーはシートではなくオーバーレイ
@@ -68,7 +71,7 @@ struct ContentView: View {
                                     in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                        .padding(.bottom, showNowPlaying ? 36 : 156)
+                        .padding(.bottom, showNowPlaying ? 36 : (player.current != nil ? 172 : 100))
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .allowsHitTesting(false)
@@ -130,6 +133,69 @@ struct ContentView: View {
                                       completed: completed)
             }
         }
+    }
+
+    /// ミニプレイヤー＋自前タブバーの一体化バー（ソリッド背景）
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            if let track = player.current {
+                MiniPlayerView(track: track,
+                               namespace: playerNamespace,
+                               expanded: showNowPlaying,
+                               reduceMotion: reduceMotion,
+                               onTap: { setNowPlaying(true) },
+                               onQueueTap: { showQueue = true })
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .opacity(showNowPlaying ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: showNowPlaying)
+                .allowsHitTesting(!showNowPlaying)
+            }
+            HStack(spacing: 0) {
+                tabButton(0, "ホーム", "house", "house.fill")
+                tabButton(1, "ライブラリ", "music.note.list", "music.note.list")
+                tabButton(2, "取り込み", "square.and.arrow.down",
+                          "square.and.arrow.down.fill")
+                tabButton(3, "検索", "magnifyingglass", "magnifyingglass")
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+        }
+        .background {
+            Theme.bg.ignoresSafeArea(edges: .bottom)
+        }
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+        }
+    }
+
+    private func tabButton(_ value: Int, _ title: String,
+                           _ icon: String, _ selectedIcon: String) -> some View {
+        let selected = selectedTab == value
+        return Button {
+            if selected {
+                // 再タップ：最上部スクロール等（各画面が受け取る）
+                NotificationCenter.default.post(
+                    name: .myMusicTabReselect, object: value)
+            } else {
+                selectedTab = value
+                NotificationCenter.default.post(
+                    name: .myMusicTabSelect, object: value)
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: selected ? selectedIcon : icon)
+                    .font(.system(size: 20, weight: selected ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(selected ? .white : Theme.sub)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     /// ウィジェット / ショートカットからの mymusic:// リンク

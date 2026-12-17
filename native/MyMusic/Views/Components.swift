@@ -11,6 +11,13 @@ enum Haptics {
     static func error() { UINotificationFeedbackGenerator().notificationOccurred(.error) }
 }
 
+extension Notification.Name {
+    /// 自前タブバーの再タップ（object: タブ番号Int）→ 最上部スクロール等
+    static let myMusicTabReselect = Notification.Name("myMusicTabReselect")
+    /// 自前タブバーでタブ選択（object: タブ番号Int）
+    static let myMusicTabSelect = Notification.Name("myMusicTabSelect")
+}
+
 enum Theme {
     static let bg = Color(red: 0.07, green: 0.07, blue: 0.07)       // #121212
     static let card = Color(red: 0.094, green: 0.094, blue: 0.094)  // #181818
