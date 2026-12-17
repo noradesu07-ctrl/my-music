@@ -3,12 +3,26 @@ import SwiftUI
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
-    @Environment(\.dismiss) private var dismiss
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+    /// 下スワイプ閉じの進捗（背景暗転の解除に親が連動させる）
+    @Binding var dismissProgress: CGFloat
+    var onClose: () -> Void = {}
     @State private var showLyricsFull = false
     @State private var showEdit = false
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
     @State private var showSourceChoice = false
+    // ジャケット横スワイプ
+    @State private var jacketOffset: CGFloat = 0
+    @State private var jacketCrossed = false
+    // 下スワイプ閉じ
+    @State private var dismissOffsetY: CGFloat = 0
+    @State private var dismissLocked = false
+    @State private var scrollAtTop = true
+    // 触覚トリガー
+    @State private var playToggleCount = 0
+    @State private var likeCount = 0
 
     var body: some View {
         ZStack {
@@ -17,11 +31,14 @@ struct NowPlayingView: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         topBar(track)
-                        JacketView(track: track, size: 318, radius: 14)
-                            .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
+                            .transition(.opacity)
+                        jacket(track)
                         titleRow(track)
-                        seekBar
+                            .transition(.opacity)
+                        SeekBarView()
+                            .transition(.opacity)
                         controls
+                            .transition(.opacity)
                         if track.isStreaming {
                             streamingActions(track)
                         }
@@ -30,22 +47,38 @@ struct NowPlayingView: View {
                                 .font(.system(size: 12)).foregroundStyle(Theme.sub)
                         }
                         if let error = player.streamError {
-                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                            errorRow(error) { player.retryCurrent() }
                         }
                         if let error = pipeline.errorMessage {
-                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
-                                .multilineTextAlignment(.center)
+                            errorRow(error) {
+                                if track.isStreaming { importStreaming(track) }
+                            }
                         }
                         lyricsCard(track)
+                            .transition(.opacity)
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 12)
                     .padding(.bottom, 32)
                 }
+                .scrollDisabled(dismissLocked)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 2
+                } action: { _, atTop in
+                    scrollAtTop = atTop
+                }
             } else {
                 Text("再生中の曲がありません").foregroundStyle(.white)
             }
         }
+        // 下スワイプ進捗に連動：移動＋縮小＋角丸
+        .scaleEffect(1 - dismissProgress * 0.06)
+        .offset(y: dismissOffsetY)
+        .clipShape(RoundedRectangle(cornerRadius: dismissProgress * 28))
+        .shadow(color: .black.opacity(0.4 * dismissProgress), radius: 16, y: 8)
+        .simultaneousGesture(dismissGesture)
+        .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
+        .sensoryFeedback(.impact(weight: .light), trigger: likeCount)
         .sheet(isPresented: $showEdit) {
             if let track = player.current {
                 TrackEditView(track: track)
@@ -92,6 +125,96 @@ struct NowPlayingView: View {
         }
     }
 
+    // MARK: - 下スワイプで閉じる
+    private var dismissGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !dismissLocked {
+                    // 方向ロック：下方向が優位で、スクロールが最上部の時だけ掴む
+                    guard scrollAtTop, dy > 24, dy > abs(dx) * 1.6 else { return }
+                    dismissLocked = true
+                }
+                dismissOffsetY = max(0, dy)
+                dismissProgress = min(1, max(0, dy / 320))
+            }
+            .onEnded { value in
+                guard dismissLocked else { return }
+                dismissLocked = false
+                let dy = value.translation.height
+                let predicted = value.predictedEndTranslation.height
+                if dy > 120 || predicted > 280 {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        dismissOffsetY = 0
+                    }
+                    onClose()
+                } else {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        dismissOffsetY = 0
+                        dismissProgress = 0
+                    }
+                }
+            }
+    }
+
+    // MARK: - ジャケット（横スワイプ曲送り）
+    private func jacket(_ track: Track) -> some View {
+        ZStack {
+            // スワイプ方向のヒント（ジャケットの裏から覗く）
+            HStack {
+                Image(systemName: "backward.fill")
+                    .opacity(min(1, max(0, jacketOffset / 70)))
+                Spacer()
+                Image(systemName: "forward.fill")
+                    .opacity(min(1, max(0, -jacketOffset / 70)))
+            }
+            .font(.system(size: 28))
+            .foregroundStyle(.white.opacity(0.7))
+            .padding(.horizontal, 12)
+
+            JacketView(track: track, size: 318, radius: 14, flexible: true)
+                .frame(width: 318, height: 318)
+                .matchedPlayer(id: "playerJacket", in: namespace,
+                               isSource: true, enabled: !reduceMotion)
+                .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
+                .scaleEffect(1 - min(abs(jacketOffset) / 900, 0.04))
+                .offset(x: jacketOffset)
+                .contentShape(Rectangle())
+                .simultaneousGesture(jacketSwipeGesture)
+        }
+        .frame(height: 318)
+    }
+
+    // 左=次、右=前。指に1:1追従、90pt超はラバーバンド、閾値越えで触覚1回。
+    private var jacketSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                let dx = value.translation.width
+                guard abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                jacketOffset = abs(dx) > 90
+                    ? (dx > 0 ? 1 : -1) * (90 + (abs(dx) - 90) * 0.35)
+                    : dx
+                let crossed = abs(dx) > 70
+                if crossed && !jacketCrossed { Haptics.selection() }
+                jacketCrossed = crossed
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                jacketCrossed = false
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    jacketOffset = 0
+                }
+                guard abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                if dx < -70 || predicted < -160 {
+                    player.next()
+                } else if dx > 70 || predicted > 160 {
+                    player.previous(forceTrack: true)
+                }
+            }
+    }
+
     /// ジャケット実画像のドミナントカラーから作る背景。曲が変わるとクロスフェード
     private var background: some View {
         ZStack {
@@ -105,19 +228,30 @@ struct NowPlayingView: View {
             }
         }
         .ignoresSafeArea()
+        .matchedPlayer(id: "playerBackground", in: namespace,
+                       isSource: true, enabled: !reduceMotion)
         .animation(.easeInOut(duration: 0.6), value: player.current?.id)
+    }
+
+    /// Liquid Glassの代わりの自前円ボタン背景（半透明円＋境界線）
+    private var circleButtonBackground: some View {
+        Circle()
+            .fill(Color.white.opacity(0.12))
+            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.5))
+            .frame(width: 40, height: 40)
     }
 
     private func topBar(_ track: Track) -> some View {
         HStack {
-            Button { dismiss() } label: {
+            Button { onClose() } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .background(circleButtonBackground)
                     .expandedHitArea(8)
             }
+            .buttonStyle(PressableStyle())
             Spacer()
             VStack(spacing: 1) {
                 Text("再生中").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
@@ -135,18 +269,34 @@ struct NowPlayingView: View {
                     }
                 } label: { Label("プレイリストに追加", systemImage: "text.badge.plus") }
                 Button {
-                if track.isStreaming { importStreaming(track) }
-                else { library.toggleLike(track) }
-            } label: {
+                    if track.isStreaming { importStreaming(track) }
+                    else { Haptics.light(); library.toggleLike(track) }
+                } label: {
                     Label(track.isStreaming ? "ライブラリに追加（取り込み）" : (track.liked ? "お気に入りから外す" : "お気に入りに追加"), systemImage: track.isStreaming ? "arrow.down.circle" : "heart")
                 }
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .background(circleButtonBackground)
                     .expandedHitArea(8)
             }
+        }
+    }
+
+    private func errorRow(_ message: String, retry: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.system(size: 13)).foregroundStyle(.red)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Button("再試行") { retry() }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(.white, in: Capsule())
+                .expandedHitArea(horizontal: 4, vertical: 6)
         }
     }
 
@@ -214,7 +364,7 @@ struct NowPlayingView: View {
             Spacer()
             Button {
                 if track.isStreaming { importStreaming(track) }
-                else { library.toggleLike(track) }
+                else { likeCount += 1; library.toggleLike(track) }
             } label: {
                 ZStack {
                     Circle()
@@ -227,35 +377,13 @@ struct NowPlayingView: View {
                 }
                 .expandedHitArea(10)
             }
+            .buttonStyle(PressableStyle())
         }
-    }
-
-    private var seekBar: some View {
-        VStack(spacing: 6) {
-            Slider(value: Binding(get: { player.currentTime },
-                                  set: { player.seek(to: $0) }),
-                   in: 0...max(player.duration, 1))
-                .tint(.white)
-                .frame(minHeight: 44)
-                .expandedHitArea(horizontal: 0, vertical: 8)
-            HStack {
-                Text(format(player.currentTime))
-                Spacer()
-                Text("-" + format(max(player.duration - player.currentTime, 0)))
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(.white.opacity(0.65))
-        }
-    }
-
-    private func format(_ t: Double) -> String {
-        let s = Int(t)
-        return String(format: "%d:%02d", s / 60, s % 60)
     }
 
     private var controls: some View {
         HStack {
-            Button { player.shuffle.toggle() } label: {
+            Button { Haptics.selection(); player.shuffle.toggle() } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "shuffle")
                         .font(.system(size: 20))
@@ -266,27 +394,35 @@ struct NowPlayingView: View {
                 .expandedHitArea(8)
             }
             Spacer()
-            Button { player.previous() } label: {
+            Button { Haptics.selection(); player.previous() } label: {
                 Image(systemName: "backward.fill").font(.system(size: 32)).foregroundStyle(.white)
                     .frame(width: 56, height: 56).expandedHitArea(6)
             }
             Spacer()
-            Button { player.toggle() } label: {
+            Button { playToggleCount += 1; player.toggle() } label: {
                 ZStack {
                     Circle().fill(.white).frame(width: 64, height: 64)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26))
-                        .foregroundStyle(.black)
+                    if player.isBuffering {
+                        ProgressView().tint(.black)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26))
+                            .foregroundStyle(.black)
+                    }
                 }
                 .expandedHitArea(6)
             }
+            .buttonStyle(PressableStyle())
             Spacer()
-            Button { player.next() } label: {
+            Button { Haptics.selection(); player.next() } label: {
                 Image(systemName: "forward.fill").font(.system(size: 32)).foregroundStyle(.white)
                     .frame(width: 56, height: 56).expandedHitArea(6)
             }
             Spacer()
-            Button { player.repeatMode = (player.repeatMode + 1) % 3 } label: {
+            Button {
+                Haptics.selection()
+                player.repeatMode = (player.repeatMode + 1) % 3
+            } label: {
                 VStack(spacing: 4) {
                     Image(systemName: player.repeatMode == 2 ? "repeat.1" : "repeat")
                         .font(.system(size: 20))
@@ -351,12 +487,140 @@ struct NowPlayingView: View {
             .map { (offset: $0.offset, element: $0.element) }
     }
 
-    private func isActive(_ line: LyricLine, in track: Track) -> Bool {
-        activeIndex(in: track) == track.adjustedLyrics.firstIndex(of: line)
-    }
-
     private func activeIndex(in track: Track) -> Int? {
         track.adjustedLyrics.lastIndex { $0.time <= player.currentTime }
+    }
+}
+
+/// 自前シークバー：掴むとバーが太く・つまみが拡大し、
+/// 指を縦に離すほどスクラブ速度が落ちる（0pt=1倍 / 50=0.5 / 100=0.25 / 150=0.1）。
+/// 位置は差分積算で、seekは指を離した時に1回だけ。
+struct SeekBarView: View {
+    @EnvironmentObject var player: PlayerManager
+    var showTimes: Bool = true
+    @State private var scrubbing = false
+    @State private var scrubTime: Double = 0
+    @State private var lastTranslationX: CGFloat = 0
+    @State private var speedFactor: Double = 1
+    @State private var grabCount = 0
+    /// seek直後の表示跳ね戻り防止：実位置が追いつくまで目標値を表示する
+    @State private var pendingSeekTime: Double? = nil
+
+    private var displayTime: Double {
+        if scrubbing { return scrubTime }
+        if let pendingSeekTime { return pendingSeekTime }
+        return player.currentTime
+    }
+    private var fraction: CGFloat {
+        guard player.duration > 0 else { return 0 }
+        return min(1, max(0, CGFloat(displayTime / player.duration)))
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.25))
+                        .frame(height: scrubbing ? 8 : 4)
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: max(0, width * fraction),
+                               height: scrubbing ? 8 : 4)
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 12, height: 12)
+                        .scaleEffect(scrubbing ? 1.4 : 1)
+                        .offset(x: width * fraction - 6)
+                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                    if scrubbing && speedFactor < 1 {
+                        Text(String(format: "%.2gx", speedFactor))
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                            .offset(x: min(max(0, width * fraction - 24), width - 48),
+                                    y: -30)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(scrubGesture(width: width))
+                .animation(.easeOut(duration: 0.15), value: scrubbing)
+            }
+            .frame(height: 44)
+            if showTimes {
+                HStack {
+                    Text(format(displayTime))
+                    Spacer()
+                    Text("-" + format(max(player.duration - displayTime, 0)))
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.65))
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: grabCount)
+        .onChange(of: player.currentTime) { _, newValue in
+            if let pendingSeekTime, abs(newValue - pendingSeekTime) < 1.5 {
+                self.pendingSeekTime = nil
+            }
+        }
+        .onChange(of: player.current?.id) { _, _ in
+            pendingSeekTime = nil
+            scrubbing = false
+        }
+    }
+
+    private func scrubGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard player.duration > 0, width > 0 else { return }
+                if !scrubbing {
+                    scrubbing = true
+                    grabCount += 1
+                    scrubTime = player.currentTime
+                    lastTranslationX = 0
+                    speedFactor = 1
+                }
+                // 縦距離で速度段を決める
+                let vertical = abs(value.translation.height)
+                speedFactor = vertical < 50 ? 1
+                    : vertical < 100 ? 0.5
+                    : vertical < 150 ? 0.25 : 0.1
+                // 差分積算（速度段が変わっても位置が跳ばない）
+                let dx = value.translation.width - lastTranslationX
+                lastTranslationX = value.translation.width
+                scrubTime = min(max(scrubTime + Double(dx / width) * player.duration * speedFactor, 0),
+                                player.duration)
+            }
+            .onEnded { value in
+                guard scrubbing else { return }
+                scrubbing = false
+                speedFactor = 1
+                // ほぼタップならタップ位置へ
+                let target: Double
+                if abs(value.translation.width) < 4 && abs(value.translation.height) < 4,
+                   width > 0, player.duration > 0 {
+                    target = min(max(Double(value.location.x / width) * player.duration, 0),
+                                 player.duration)
+                } else {
+                    target = scrubTime
+                }
+                pendingSeekTime = target
+                player.seek(to: target)
+                // 実位置が追いつかない場合の保険（表示を固めない）
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if pendingSeekTime == target { pendingSeekTime = nil }
+                }
+            }
+    }
+
+    private func format(_ t: Double) -> String {
+        let s = Int(t)
+        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
 
@@ -366,6 +630,7 @@ struct LyricsFullView: View {
     let track: Track
     let palette: ArtworkPalette
     @State private var autoScroll = true
+    @State private var playToggleCount = 0
 
     var body: some View {
         ZStack {
@@ -399,6 +664,7 @@ struct LyricsFullView: View {
                                     .expandedHitArea(horizontal: 12, vertical: 10)
                                     .id(index)
                                     .onTapGesture {
+                                        Haptics.selection()
                                         player.seek(to: line.time)
                                         autoScroll = true
                                     }
@@ -420,13 +686,8 @@ struct LyricsFullView: View {
                 HStack(spacing: 16) {
                     Text(format(player.currentTime))
                         .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
-                    Slider(value: Binding(get: { player.currentTime },
-                                          set: { player.seek(to: $0) }),
-                           in: 0...max(player.duration, 1))
-                        .tint(.white)
-                        .frame(minHeight: 44)
-                        .expandedHitArea(horizontal: 0, vertical: 8)
-                    Button { player.toggle() } label: {
+                    SeekBarView(showTimes: false)
+                    Button { playToggleCount += 1; player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 24)).foregroundStyle(.white)
                             .frame(width: 48, height: 48).expandedHitArea(8)
@@ -436,6 +697,7 @@ struct LyricsFullView: View {
                 .padding(.bottom, 16)
             }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
     }
 
     private var activeIndex: Int? {

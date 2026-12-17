@@ -1,4 +1,15 @@
 import SwiftUI
+import UIKit
+
+/// 触覚フィードバック。sensoryFeedbackで書けない文脈
+/// （ジェスチャ閾値・メニュー・非同期完了）用。鳴らしすぎない。
+enum Haptics {
+    static func light() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+    static func selection() { UISelectionFeedbackGenerator().selectionChanged() }
+    static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    static func error() { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+}
 
 enum Theme {
     static let bg = Color(red: 0.07, green: 0.07, blue: 0.07)       // #121212
@@ -19,14 +30,30 @@ struct ScreenBackground: View {
 }
 
 extension View {
-    /// 当たり判定をこのビューの矩形全体にする。
-    /// 以前の「padding→contentShape→負padding」方式はScrollView/Button内で
-    /// 判定が文字部分だけに縮むことがあったため、素直に全面contentShapeにする。
+    /// 当たり判定をinset分だけ実際に広げる（見た目・レイアウトは不変）。
+    /// paddingで広げた矩形にcontentShapeを付け、負paddingで戻す。
+    /// 戻した後の矩形がcontentShapeの範囲を保持するので、inset分タップできる。
     func expandedHitArea(_ inset: CGFloat = 8) -> some View {
-        contentShape(Rectangle())
+        padding(inset)
+            .contentShape(Rectangle())
+            .padding(-inset)
     }
     func expandedHitArea(horizontal: CGFloat, vertical: CGFloat) -> some View {
-        contentShape(Rectangle())
+        padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .contentShape(Rectangle())
+            .padding(.horizontal, -horizontal)
+            .padding(.vertical, -vertical)
+    }
+    /// ミニ↔全画面のmatchedGeometry。Reduce Motion時は付けない（フェードのみ）。
+    @ViewBuilder
+    func matchedPlayer(id: String, in namespace: Namespace.ID,
+                       isSource: Bool, enabled: Bool) -> some View {
+        if enabled {
+            matchedGeometryEffect(id: id, in: namespace, isSource: isSource)
+        } else {
+            self
+        }
     }
     /// 行全体（横幅いっぱい・最低高さ）をタップ可能にする
     func fullRowHitArea(minHeight: CGFloat = 58) -> some View {
@@ -52,11 +79,14 @@ struct ChipView: View {
     let selected: Bool
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
+        Button {
+            if !selected { Haptics.selection() }
+            action()
+        } label: {
             Text(name)
                 .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 14)
-                .frame(height: 32)
+                .frame(height: 44)
                 .background(selected ? Theme.green : Color(red: 0.19, green: 0.19, blue: 0.19))
                 .foregroundStyle(selected ? .black : .white)
                 .clipShape(Capsule())
@@ -71,6 +101,8 @@ struct JacketView: View {
     let track: Track
     var size: CGFloat = 48
     var radius: CGFloat = 4
+    /// trueなら親のフレームに追従する（matchedGeometry遷移で伸縮させる用）
+    var flexible: Bool = false
     var body: some View {
         Group {
             if let image = library.artworkImage(for: track, maxPixel: Int(size * 3)) {
@@ -89,7 +121,8 @@ struct JacketView: View {
                 }
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: flexible ? nil : size, height: flexible ? nil : size)
+        .frame(maxWidth: flexible ? .infinity : nil, maxHeight: flexible ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: radius))
         .overlay(RoundedRectangle(cornerRadius: radius).stroke(Theme.hairline, lineWidth: 0.5))
     }

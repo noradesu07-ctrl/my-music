@@ -124,6 +124,13 @@ final class LibraryStore: ObservableObject {
         playlist.trackIDs.compactMap { id in tracks.first { $0.id == id } }
     }
 
+    /// プレイリスト内の並び替え（ListのonMove用）
+    func moveInPlaylist(_ playlist: Playlist, from source: IndexSet, to destination: Int) {
+        guard let i = playlists.firstIndex(where: { $0.id == playlist.id }) else { return }
+        playlists[i].trackIDs.move(fromOffsets: source, toOffset: destination)
+        save()
+    }
+
     // MARK: - ジャケット
     private var artworkCache: [String: UIImage] = [:]
 

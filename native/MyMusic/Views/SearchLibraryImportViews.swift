@@ -16,6 +16,8 @@ struct SearchView: View {
     @State private var onlineError: String? = nil
     @State private var searchedQuery = ""
     @State private var searchCache: [String: [UnifiedSearch.Result]] = [:]
+    @State private var showFavorites = false
+    @State private var searchRetryToken = 0
 
     private var recents: [String] {
         recentRaw.split(separator: "\n").map(String.init)
@@ -65,6 +67,9 @@ struct SearchView: View {
                         }
                         Text("すべて見る").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         categoryTiles
+                        if showFavorites {
+                            favoritesSection
+                        }
                     } else if results.isEmpty {
                         Text("ライブラリ内には「\(query)」がありません")
                             .foregroundStyle(Theme.sub)
@@ -105,7 +110,7 @@ struct SearchView: View {
             }
             .background(ScreenBackground())
             .navigationBarHidden(true)
-            .task(id: query) { await searchOnline() }
+            .task(id: "\(query)|\(searchRetryToken)") { await searchOnline() }
         }
     }
 
@@ -122,7 +127,20 @@ struct SearchView: View {
                 Text("オフラインのためストリーミング検索は使えません。ライブラリの曲は再生できます")
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
             } else if let onlineError {
-                Text(onlineError).font(.system(size: 13)).foregroundStyle(.red)
+                HStack(spacing: 12) {
+                    Text(onlineError).font(.system(size: 13)).foregroundStyle(.red)
+                    Button("再試行") {
+                        searchCache.removeValue(
+                            forKey: query.trimmingCharacters(in: .whitespaces))
+                        searchRetryToken += 1
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(.white, in: Capsule())
+                    .expandedHitArea(horizontal: 4, vertical: 6)
+                }
             } else if unified.isEmpty && !searchingOnline && searchedQuery == query {
                 Text("オンラインでも見つかりませんでした")
                     .font(.system(size: 13)).foregroundStyle(Theme.sub)
@@ -165,6 +183,12 @@ struct SearchView: View {
                 .buttonStyle(.plain)
                 .disabled(!network.isOnline)
                 .contextMenu {
+                    Button { Haptics.selection(); player.playNext(result.track) } label: {
+                        Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    }
+                    Button { Haptics.selection(); player.addToQueue(result.track) } label: {
+                        Label("キューに追加", systemImage: "text.append")
+                    }
                     // 音源選択制：ある方だけ選べる。無い方は明示する
                     if result.track.qobuzTrackID != nil {
                         Button {
@@ -332,6 +356,32 @@ struct SearchView: View {
         recentRaw = list.prefix(10).joined(separator: "\n")
     }
 
+    /// 「お気に入り」タイルで開くお気に入り一覧
+    private var favoritesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("お気に入り").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                Spacer()
+                Text("\(library.favorites.count)曲")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+            }
+            if library.favorites.isEmpty {
+                Text("お気に入りはまだありません。曲の長押しメニューから追加できるよ")
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    .padding(.vertical, 12)
+            } else {
+                ForEach(library.favorites) { track in
+                    Button { player.play(track, in: library.favorites) } label: {
+                        TrackRow(track: track, isCurrent: player.current == track)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { TrackMenu(track: track) }
+                }
+            }
+        }
+        .transition(.opacity)
+    }
+
     private var categoryTiles: some View {
         let cats: [(String, Color)] = [
             ("J-Pop", Color(red: 0.14, green: 0.56, blue: 0.81)),
@@ -342,7 +392,14 @@ struct SearchView: View {
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                          spacing: 12) {
             ForEach(cats, id: \.0) { name, color in
-                Button { query = name == "お気に入り" ? "" : name } label: {
+                Button {
+                    if name == "お気に入り" {
+                        withAnimation(.easeOut(duration: 0.25)) { showFavorites.toggle() }
+                    } else {
+                        showFavorites = false
+                        query = name
+                    }
+                } label: {
                     ZStack(alignment: .topLeading) {
                         LinearGradient(colors: [color.opacity(0.85), color.opacity(0.45)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -369,7 +426,13 @@ struct TrackMenu: View {
         Button { player.play(track, in: library.tracks) } label: {
             Label("再生", systemImage: "play.fill")
         }
-        Button { library.toggleLike(track) } label: {
+        Button { Haptics.selection(); player.playNext(track) } label: {
+            Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+        Button { Haptics.selection(); player.addToQueue(track) } label: {
+            Label("キューに追加", systemImage: "text.append")
+        }
+        Button { Haptics.light(); library.toggleLike(track) } label: {
             Label(track.liked ? "お気に入りから外す" : "お気に入りに追加", systemImage: "heart")
         }
         Menu {
@@ -391,14 +454,7 @@ struct LibraryView: View {
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var editTrack: Track? = nil
-    @AppStorage("compressOnImport") private var compressOnImport = true
-    @AppStorage("keepOriginalFile") private var keepOriginal = false
-    @State private var compressing = false
-    @State private var compressStatus = ""
-    @State private var backupFile: BackupFile? = nil
-    @State private var showRestorePicker = false
-    @State private var backupStatus = ""
-    @AppStorage("lastLibraryBackupAt") private var lastBackupAt: Double = 0
+    @State private var showSettings = false
 
     private var shownTracks: [Track] {
         switch chip {
@@ -410,49 +466,69 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("ライブラリ")
-                            .font(.system(size: 24, weight: .bold)).tracking(-0.3)
-                            .foregroundStyle(.white)
-                        Spacer()
-                        NavigationLink { SettingsView() } label: {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
+            // 曲行スワイプアクションのためListを使う（見た目はplainで従来通り）
+            List {
+                headerRow
+                    .plainRow()
+                chips
+                    .plainRow()
+                if chip == "プレイリスト" {
+                    playlistRows
+                } else {
+                    ForEach(shownTracks) { track in
+                        Button { player.play(track, in: shownTracks) } label: {
+                            TrackRow(track: track, isCurrent: player.current == track)
                         }
-                        Button { showNewPlaylist = true } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44).expandedHitArea(8)
+                        .buttonStyle(.plain)
+                        .plainRow()
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            // フルスワイプ=次に再生、途中で止めてタップ=キューに追加
+                            Button {
+                                Haptics.selection()
+                                player.playNext(track)
+                            } label: {
+                                Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            }
+                            .tint(Theme.green)
+                            Button {
+                                Haptics.selection()
+                                player.addToQueue(track)
+                            } label: {
+                                Label("キューに追加", systemImage: "text.append")
+                            }
+                            .tint(Color(red: 0.35, green: 0.35, blue: 0.38))
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                Haptics.medium()
+                                library.delete(track)
+                            } label: {
+                                Label("削除", systemImage: "trash")
+                            }
+                            Button {
+                                Haptics.light()
+                                library.toggleLike(track)
+                            } label: {
+                                Label(track.liked ? "お気に入りから外す" : "お気に入り",
+                                      systemImage: track.liked ? "heart.slash" : "heart")
+                            }
+                            .tint(.pink)
+                        }
+                        .contextMenu {
+                            TrackMenu(track: track)
+                            Button { editTrack = track } label: {
+                                Label("曲を編集", systemImage: "pencil")
+                            }
                         }
                     }
-                    chips
-                    if chip == "プレイリスト" {
-                        playlistList
-                    } else {
-                        ForEach(shownTracks) { track in
-                            Button { player.play(track, in: shownTracks) } label: {
-                                TrackRow(track: track, isCurrent: player.current == track)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                TrackMenu(track: track)
-                                Button { editTrack = track } label: {
-                                    Label("曲を編集", systemImage: "pencil")
-                                }
-                            }
-                        }
-                        if shownTracks.isEmpty {
-                            EmptyStateView(title: library.tracks.isEmpty ? "まだ曲がありません" : "ここには曲がありません")
-                        }
+                    if shownTracks.isEmpty {
+                        EmptyStateView(title: library.tracks.isEmpty ? "まだ曲がありません" : "ここには曲がありません")
+                            .plainRow()
                     }
                 }
-                .padding(.horizontal, 16)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .background(ScreenBackground())
             .navigationBarHidden(true)
             .alert("新しいプレイリスト", isPresented: $showNewPlaylist) {
@@ -468,6 +544,28 @@ struct LibraryView: View {
                     .environmentObject(library)
                     .environmentObject(player)
             }
+            .navigationDestination(isPresented: $showSettings) { SettingsView() }
+        }
+    }
+
+    private var headerRow: some View {
+        HStack {
+            Text("ライブラリ")
+                .font(.system(size: 24, weight: .bold)).tracking(-0.3)
+                .foregroundStyle(.white)
+            Spacer()
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            Button { showNewPlaylist = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44).expandedHitArea(8)
+            }
         }
     }
 
@@ -482,56 +580,70 @@ struct LibraryView: View {
         .padding(.vertical, 8)
     }
 
-
-    private var playlistList: some View {
-        VStack(spacing: 4) {
-            // お気に入り（固定）
-            NavigationLink {
-                PlaylistDetailView(title: "お気に入り", tracks: library.favorites)
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        LinearGradient(colors: [Color.purple, Color.blue],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                        Image(systemName: "heart.fill").foregroundStyle(.white)
-                    }
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+    @ViewBuilder
+    private var playlistRows: some View {
+        // お気に入り（固定）。Listのシェブロンを出さないため不可視リンクを背景に置く
+        HStack(spacing: 12) {
+                ZStack {
+                    LinearGradient(colors: [Color.purple, Color.blue],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "heart.fill").foregroundStyle(.white)
+                }
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("お気に入り").foregroundStyle(.white)
+                    Text("\(library.favorites.count)曲")
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                }
+                Spacer()
+            }
+            .frame(minHeight: 64)
+            .expandedHitArea(horizontal: 8, vertical: 4)
+        .background {
+            NavigationLink("") {
+                PlaylistDetailView(title: "お気に入り", tracks: library.favorites,
+                                   isFavorites: true)
+            }
+            .opacity(0)
+        }
+        .plainRow()
+        ForEach(library.playlists) { playlist in
+            HStack(spacing: 12) {
+                    PlaylistCoverView(playlist: playlist)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("お気に入り").foregroundStyle(.white)
-                        Text("\(library.favorites.count)曲")
+                        Text(playlist.name).foregroundStyle(.white)
+                        Text("\(playlist.trackIDs.count)曲")
                             .font(.system(size: 13)).foregroundStyle(Theme.sub)
                     }
                     Spacer()
                 }
                 .frame(minHeight: 64)
                 .expandedHitArea(horizontal: 8, vertical: 4)
-            }
-            ForEach(library.playlists) { playlist in
-                NavigationLink {
+            .background {
+                NavigationLink("") {
                     PlaylistDetailView(title: playlist.name,
                                        tracks: library.tracks(in: playlist),
                                        playlist: playlist)
-                } label: {
-                    HStack(spacing: 12) {
-                        PlaylistCoverView(playlist: playlist)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(playlist.name).foregroundStyle(.white)
-                            Text("\(playlist.trackIDs.count)曲")
-                                .font(.system(size: 13)).foregroundStyle(Theme.sub)
-                        }
-                        Spacer()
-                    }
-                    .frame(minHeight: 64)
-                .expandedHitArea(horizontal: 8, vertical: 4)
                 }
-                .contextMenu {
-                    Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
-                        Label("プレイリストを削除", systemImage: "trash")
-                    }
+                .opacity(0)
+            }
+            .plainRow()
+            .contextMenu {
+                Button(role: .destructive) { library.deletePlaylist(playlist) } label: {
+                    Label("プレイリストを削除", systemImage: "trash")
                 }
             }
         }
+    }
+}
+
+extension View {
+    /// Listの行を従来のScrollView見た目に寄せる
+    func plainRow() -> some View {
+        listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
     }
 }
 
@@ -541,68 +653,143 @@ struct PlaylistDetailView: View {
     let title: String
     let tracks: [Track]
     var playlist: Playlist? = nil
+    var isFavorites: Bool = false
+    @State private var editMode: EditMode = .inactive
+
+    /// 並び替え・削除・お気に入り解除を即反映するため、実データから引く
+    private var currentTracks: [Track] {
+        if let playlist { return library.tracks(in: playlist) }
+        if isFavorites { return library.favorites }
+        return tracks
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let first = tracks.first {
-                    JacketView(track: first, size: 220, radius: 8)
-                        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-                        .frame(maxWidth: .infinity)
+        List {
+            header
+                .plainRow()
+            ForEach(currentTracks) { track in
+                Button { player.play(track, in: currentTracks) } label: {
+                    TrackRow(track: track, isCurrent: player.current == track)
                 }
-                Text(title)
-                    .font(.system(size: 28, weight: .bold)).tracking(-0.3)
-                    .foregroundStyle(.white)
-                Text("\(tracks.count)曲 ・ \(totalText)")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.sub)
-                HStack(spacing: 20) {
+                .buttonStyle(.plain)
+                .plainRow()
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     Button {
-                        player.shuffle = true
-                        if let first = tracks.randomElement() { player.play(first, in: tracks) }
+                        Haptics.selection()
+                        player.playNext(track)
                     } label: {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 22))
-                            .foregroundStyle(player.shuffle ? Theme.green : .white)
-                            .frame(width: 44, height: 44).expandedHitArea(8)
+                        Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
                     }
-                    .disabled(tracks.isEmpty)
-                    Spacer()
+                    .tint(Theme.green)
                     Button {
-                        if let first = tracks.first { player.play(first, in: tracks) }
+                        Haptics.selection()
+                        player.addToQueue(track)
                     } label: {
-                        ZStack {
-                            Circle().fill(Theme.green).frame(width: 56, height: 56)
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 22)).foregroundStyle(.black)
-                        }
-                        .expandedHitArea(8)
+                        Label("キューに追加", systemImage: "text.append")
                     }
-                    .disabled(tracks.isEmpty)
+                    .tint(Color(red: 0.35, green: 0.35, blue: 0.38))
                 }
-                ForEach(tracks) { track in
-                    Button { player.play(track, in: tracks) } label: {
-                        TrackRow(track: track, isCurrent: player.current == track)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        TrackMenu(track: track)
-                        if let playlist {
-                            Button(role: .destructive) {
-                                library.removeFromPlaylist(track, playlist: playlist)
-                            } label: { Label("プレイリストから外す", systemImage: "minus.circle") }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if let playlist {
+                        Button(role: .destructive) {
+                            Haptics.medium()
+                            library.removeFromPlaylist(track, playlist: playlist)
+                        } label: {
+                            Label("プレイリストから外す", systemImage: "minus.circle")
                         }
+                    } else if isFavorites {
+                        Button(role: .destructive) {
+                            Haptics.medium()
+                            library.toggleLike(track)
+                        } label: {
+                            Label("お気に入りから外す", systemImage: "heart.slash")
+                        }
+                    }
+                }
+                .contextMenu {
+                    TrackMenu(track: track)
+                    if let playlist {
+                        Button(role: .destructive) {
+                            library.removeFromPlaylist(track, playlist: playlist)
+                        } label: { Label("プレイリストから外す", systemImage: "minus.circle") }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .onMove { source, destination in
+                guard let playlist else { return }
+                Haptics.medium()
+                library.moveInPlaylist(playlist, from: source, to: destination)
+            }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .background(ScreenBackground())
         .navigationBarTitleDisplayMode(.inline)
+        .environment(\.editMode, $editMode)
+        .toolbar {
+            if playlist != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(editMode == .active ? "完了" : "並び替え") {
+                        Haptics.medium()
+                        withAnimation {
+                            editMode = editMode == .active ? .inactive : .active
+                        }
+                    }
+                    .disabled(currentTracks.count < 2)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let first = currentTracks.first {
+                JacketView(track: first, size: 220, radius: 8)
+                    .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+                    .frame(maxWidth: .infinity)
+            }
+            Text(title)
+                .font(.system(size: 28, weight: .bold)).tracking(-0.3)
+                .foregroundStyle(.white)
+            Text("\(currentTracks.count)曲 ・ \(totalText)")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.sub)
+            HStack(spacing: 20) {
+                Button {
+                    Haptics.selection()
+                    player.shuffle = true
+                    if let first = currentTracks.randomElement() {
+                        player.play(first, in: currentTracks)
+                    }
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(player.shuffle ? Theme.green : .white)
+                        .frame(width: 44, height: 44).expandedHitArea(8)
+                }
+                .disabled(currentTracks.isEmpty)
+                Spacer()
+                Button {
+                    Haptics.light()
+                    if let first = currentTracks.first {
+                        player.play(first, in: currentTracks)
+                    }
+                } label: {
+                    ZStack {
+                        Circle().fill(Theme.green).frame(width: 56, height: 56)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 22)).foregroundStyle(.black)
+                    }
+                    .expandedHitArea(8)
+                }
+                .disabled(currentTracks.isEmpty)
+            }
+        }
+        .padding(.bottom, 8)
     }
 
     private var totalText: String {
-        let total = Int(tracks.reduce(0) { $0 + $1.duration })
+        let total = Int(currentTracks.reduce(0) { $0 + $1.duration })
         return "\(total / 60)分"
     }
 }
@@ -677,7 +864,22 @@ struct ImportView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.sub)
                         if let error = pipeline.errorMessage {
-                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                            HStack(spacing: 12) {
+                                Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                                Spacer(minLength: 0)
+                                if !youtubeURL.isEmpty {
+                                    Button("再試行") {
+                                        Task { await pipeline.startYouTube(urlString: youtubeURL) }
+                                    }
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                                    .background(.white, in: Capsule())
+                                    .expandedHitArea(horizontal: 4, vertical: 6)
+                                    .disabled(pipeline.isBusy)
+                                }
+                            }
                         }
                     }
                     .padding(16)
@@ -913,7 +1115,8 @@ struct ImportConfirmView: View {
                     Button(saving ? "保存中…" : "ライブラリに追加") {
                         saving = true
                         Task {
-                            _ = await pipeline.finalize(library: library)
+                            let saved = await pipeline.finalize(library: library)
+                            if saved != nil { Haptics.success() } else { Haptics.error() }
                             saving = false
                             if await pipeline.nextInQueue() {
                                 // 次の曲の候補選択へ

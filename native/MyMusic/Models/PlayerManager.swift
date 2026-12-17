@@ -62,6 +62,43 @@ final class PlayerManager: NSObject, ObservableObject {
         start(track)
     }
 
+    // MARK: - キュー操作（曲行スワイプ用）
+    @Published var queueMessage: String? = nil
+    private var queueMessageTask: Task<Void, Never>?
+
+    /// キューの末尾に追加する。再生中でなければその曲から再生を始める。
+    func addToQueue(_ track: Track) {
+        guard current != nil, !queue.isEmpty else { play(track, in: [track]); return }
+        queue.append(track)
+        showQueueMessage("キューに追加したよ")
+    }
+
+    /// 現在の曲の次に挿入する（次に再生）。再生中でなければ再生を始める。
+    func playNext(_ track: Track) {
+        guard let current, let i = queue.firstIndex(of: current) else {
+            play(track, in: [track]); return
+        }
+        queue.insert(track, at: i + 1)
+        showQueueMessage("次に再生するよ")
+    }
+
+    private func showQueueMessage(_ message: String) {
+        queueMessage = message
+        queueMessageTask?.cancel()
+        queueMessageTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.queueMessage = nil
+        }
+    }
+
+    /// 再生エラーからの再試行：現在の曲を最初から取り直す
+    func retryCurrent() {
+        guard let current else { return }
+        streamError = nil
+        start(current)
+    }
+
     private func start(_ track: Track) {
         tapAt = Date(); timingParts = []; firstSoundRecorded = false
         current = track

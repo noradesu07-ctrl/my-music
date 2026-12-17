@@ -3,32 +3,78 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNowPlaying = false
+    /// 全画面を下スワイプ中の進捗（0...1）。背景の暗転解除に連動する
+    @State private var dismissProgress: CGFloat = 0
+    @Namespace private var playerNamespace
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
 
     var body: some View {
-        TabView {
-            Tab("ホーム", systemImage: "house.fill") { HomeView() }
-            Tab("検索", systemImage: "magnifyingglass", role: .search) { SearchView() }
-            Tab("ライブラリ", systemImage: "music.note.list") { LibraryView() }
-            Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
-        }
-        .tabBarMinimizeBehavior(.never)
-        // tabViewBottomAccessoryはLiquid Glass側がタップを吸って
-        // 再生/停止ボタンが誤判定されるため、自前オーバーレイにする
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let track = player.current {
-                MiniPlayerView(track: track) { showNowPlaying = true }
+        ZStack {
+            TabView {
+                Tab("ホーム", systemImage: "house.fill") { HomeView() }
+                Tab("検索", systemImage: "magnifyingglass", role: .search) { SearchView() }
+                Tab("ライブラリ", systemImage: "music.note.list") { LibraryView() }
+                Tab("取り込み", systemImage: "square.and.arrow.down") { ImportView() }
+            }
+            .tabBarMinimizeBehavior(.never)
+            // tabViewBottomAccessoryはLiquid Glass側がタップを吸って
+            // 再生/停止ボタンが誤判定されるため、自前オーバーレイにする
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let track = player.current {
+                    MiniPlayerView(track: track,
+                                   namespace: playerNamespace,
+                                   expanded: showNowPlaying,
+                                   reduceMotion: reduceMotion) {
+                        setNowPlaying(true)
+                    }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 84)  // タブバー(約64+余白)の上に浮かせ、ラベルと被らない
+                    .opacity(showNowPlaying ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: showNowPlaying)
+                    .allowsHitTesting(!showNowPlaying)
+                }
+            }
+
+            // 全画面プレイヤーはシートではなくオーバーレイ
+            // （matchedGeometry遷移と下スワイプ閉じのため）
+            if showNowPlaying {
+                Color.black
+                    .opacity(0.45 * (1 - dismissProgress))
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                NowPlayingView(namespace: playerNamespace,
+                               reduceMotion: reduceMotion,
+                               dismissProgress: $dismissProgress,
+                               onClose: { setNowPlaying(false) })
+                    .environmentObject(player)
+                    .environmentObject(library)
+                    .transition(.opacity)
+            }
+
+            // キュー追加などの小さな確認表示
+            if let message = player.queueMessage {
+                VStack {
+                    Spacer()
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 40)
+                        .background(Color(red: 0.16, green: 0.16, blue: 0.17),
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                        .padding(.bottom, showNowPlaying ? 36 : 156)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
         }
-        .sheet(isPresented: $showNowPlaying) {
-            NowPlayingView()
-                .environmentObject(player)
-                .environmentObject(library)
-        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                   value: player.queueMessage)
         // 取り込み確認シートの担当はここ（ルート）か再生画面のどちらか一方だけ。
         // 再生画面が開いている間は再生画面側が出すので、ここでは出さない。
         .sheet(isPresented: $showImportConfirm) {
@@ -46,19 +92,43 @@ struct ContentView: View {
                 showImportConfirm = true
             }
         }
+        // ダウンロード完了（候補選択待ち）/ 自動追加完了 / 失敗の触覚
+        .onChange(of: pipeline.confirmToken) { _, _ in
+            if pipeline.pendingTrack != nil && !pipeline.isBusy { Haptics.success() }
+        }
+        .onChange(of: pipeline.autoAddedCount) { old, new in
+            if new > old { Haptics.success() }
+        }
+        .onChange(of: pipeline.errorMessage) { _, new in
+            if new != nil { Haptics.error() }
+        }
         .tint(.white)
         .onAppear { player.onPlay = { library.recordPlay($0) } }
+    }
+
+    private func setNowPlaying(_ show: Bool) {
+        let animation: Animation = reduceMotion
+            ? .easeInOut(duration: 0.25)
+            : .spring(response: 0.45, dampingFraction: 0.86)
+        withAnimation(animation) {
+            showNowPlaying = show
+            if !show { dismissProgress = 0 }
+        }
     }
 }
 
 struct MiniPlayerView: View {
     @EnvironmentObject var player: PlayerManager
     let track: Track
+    let namespace: Namespace.ID
+    let expanded: Bool
+    let reduceMotion: Bool
     var onTap: () -> Void = {}
     @State private var dragOffset: CGFloat = 0
     @State private var didSwipe = false
+    @State private var crossedThreshold = false
+    @State private var playToggleCount = 0
 
-    private var compact: Bool { false }
     private var buttonWidth: CGFloat { 52 }
 
     var body: some View {
@@ -66,19 +136,21 @@ struct MiniPlayerView: View {
             // ジャケット＋タイトル領域だけが「開く」＋スワイプ担当。
             // ボタン側にはジェスチャを一切被せない（タップが吸われない）。
             HStack(spacing: 10) {
-                JacketView(track: track, size: 38, radius: 7)
+                JacketView(track: track, size: 38, radius: 7, flexible: true)
+                    .frame(width: 38, height: 38)
+                    .matchedPlayer(id: "playerJacket", in: namespace,
+                                   isSource: !expanded, enabled: !reduceMotion)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    if !compact {
-                        Text(track.artist)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.sub)
-                            .lineLimit(1)
-                    }
+                    Text(track.artist)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.sub)
+                        .lineLimit(1)
                 }
+                .opacity(expanded ? 0 : 1)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
@@ -89,13 +161,41 @@ struct MiniPlayerView: View {
             })
             .simultaneousGesture(swipeGesture)
 
-            controlButton("backward.fill", size: 18) { player.previous(forceTrack: true) }
-            controlButton(player.isPlaying ? "pause.fill" : "play.fill", size: 20) { player.toggle() }
-            controlButton("forward.fill", size: 18) { player.next() }
+            controlButton("backward.fill", size: 18) {
+                Haptics.selection()
+                player.previous(forceTrack: true)
+            }
+            // バッファリング中はスピナー表示（タップで一時停止はできる）
+            Button {
+                playToggleCount += 1
+                player.toggle()
+            } label: {
+                Group {
+                    if player.isBuffering {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: buttonWidth, height: 58)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            controlButton("forward.fill", size: 18) {
+                Haptics.selection()
+                player.next()
+            }
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 58)
-        .background(Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.98), in: RoundedRectangle(cornerRadius: 16))
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.98))
+                .matchedPlayer(id: "playerBackground", in: namespace,
+                               isSource: !expanded, enabled: !reduceMotion)
+        }
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
         .overlay(alignment: .bottom) {
@@ -107,6 +207,7 @@ struct MiniPlayerView: View {
             .frame(height: 1.5)
             .allowsHitTesting(false)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: playToggleCount)
     }
 
     private func controlButton(_ icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {
@@ -120,26 +221,35 @@ struct MiniPlayerView: View {
         .buttonStyle(.plain)
     }
 
-    // 横スワイプで曲送り：左=次、右=前（タイトル領域のみ）
+    // 横スワイプで曲送り：左=次、右=前（タイトル領域のみ）。
+    // 指に1:1追従し、90ptを超えた分はラバーバンド。閾値越えで触覚1回。
     private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 28)
+        DragGesture(minimumDistance: 12)
             .onChanged { value in
                 let dx = value.translation.width
+                // 方向ロック：横が十分に優位な時だけ追従する
                 guard abs(dx) > abs(value.translation.height) * 1.5 else { return }
                 if abs(dx) > 30 { didSwipe = true }
-                dragOffset = max(-70, min(70, dx * 0.55))
+                let over = abs(dx) > 90
+                dragOffset = over
+                    ? (dx > 0 ? 1 : -1) * (90 + (abs(dx) - 90) * 0.35)
+                    : dx
+                let crossed = abs(dx) > 55
+                if crossed && !crossedThreshold { Haptics.selection() }
+                crossedThreshold = crossed
             }
             .onEnded { value in
                 let dx = value.translation.width
                 let predicted = value.predictedEndTranslation.width
+                crossedThreshold = false
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                     dragOffset = 0
                 }
                 guard abs(dx) > abs(value.translation.height) * 1.5 else { return }
-                if dx < -45 || predicted < -110 {
+                if dx < -55 || predicted < -130 {
                     didSwipe = true
                     player.next()
-                } else if dx > 45 || predicted > 110 {
+                } else if dx > 55 || predicted > 130 {
                     didSwipe = true
                     player.previous(forceTrack: true)
                 }

@@ -38,16 +38,28 @@ struct HomeView: View {
                     chips
                     if library.tracks.isEmpty {
                         EmptyStateView()
+                    } else if chip == "お気に入り" {
+                        if library.favorites.isEmpty {
+                            EmptyStateView(title: "お気に入りはまだありません",
+                                           message: "曲の＋ボタンや長押しメニューから\nお気に入りに追加できるよ")
+                        } else {
+                            shortcuts(tracks: library.favorites)
+                            shelf(title: "お気に入り", tracks: library.favorites)
+                        }
+                    } else if chip == "音楽" {
+                        shortcuts(tracks: library.tracks)
+                        shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
+                        shelf(title: "よく聴く曲", tracks: library.tracks.sorted { $0.playCount > $1.playCount })
                     } else {
-                    shortcuts
-                    if !library.recentlyPlayed.isEmpty {
-                        shelf(title: "最近聴いた曲", tracks: library.recentlyPlayed)
-                    }
-                    if !library.favorites.isEmpty {
-                        shelf(title: "お気に入り", tracks: library.favorites)
-                    }
-                    shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
-                    shelf(title: "よく聴く曲", tracks: library.tracks.sorted { $0.playCount > $1.playCount })
+                        shortcuts(tracks: library.tracks)
+                        if !library.recentlyPlayed.isEmpty {
+                            shelf(title: "最近聴いた曲", tracks: library.recentlyPlayed)
+                        }
+                        if !library.favorites.isEmpty {
+                            shelf(title: "お気に入り", tracks: library.favorites)
+                        }
+                        shelf(title: "最近追加した曲", tracks: library.recentlyAdded)
+                        shelf(title: "よく聴く曲", tracks: library.tracks.sorted { $0.playCount > $1.playCount })
                     }
                 }
                 .padding(.horizontal, 16)
@@ -68,11 +80,11 @@ struct HomeView: View {
         }
     }
 
-    private var shortcuts: some View {
+    private func shortcuts(tracks: [Track]) -> some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
                   spacing: 8) {
-            ForEach(Array(library.tracks.prefix(6))) { track in
-                Button { player.play(track, in: library.tracks) } label: {
+            ForEach(Array(tracks.prefix(6))) { track in
+                Button { player.play(track, in: tracks) } label: {
                     HStack(spacing: 0) {
                         JacketView(track: track, size: 48, radius: 4)
                         Text(track.title)
