@@ -114,8 +114,13 @@ enum RecommendationService {
             }
             let pool = own + related
             guard pool.count >= 3 else { continue }
+            let poolSorted: [Track] = pool.sorted { (lhs: Track, rhs: Track) -> Bool in
+                let left: Double = score[lhs.id] ?? 0
+                let right: Double = score[rhs.id] ?? 0
+                return left > right
+            }
             let ordered = seededShuffle(
-                pool.sorted { (score[$0.id] ?? 0) > (score[$1.id] ?? 0) },
+                poolSorted,
                 seedString: "daily-\(dayKey())-\(artist)")
             // 先頭はそのアーティストの曲を置く
             var list = Array(ordered.prefix(30))
@@ -177,9 +182,18 @@ enum RecommendationService {
             }
         }
         let score = scores(tracks: tracks, history: history)
-        let ranked = tracks.sorted {
-            (hourScore[$0.id] ?? 0) * 2 + (score[$0.id] ?? 0)
-                > (hourScore[$1.id] ?? 0) * 2 + (score[$1.id] ?? 0)
+        // 型推論タイムアウト回避のため、複合スコアを先に辞書へ畳んでから並べ替える
+        var combined: [UUID: Double] = [:]
+        combined.reserveCapacity(tracks.count)
+        for track in tracks {
+            let hourPart: Double = (hourScore[track.id] ?? 0) * 2
+            let basePart: Double = score[track.id] ?? 0
+            combined[track.id] = hourPart + basePart
+        }
+        let ranked: [Track] = tracks.sorted { (lhs: Track, rhs: Track) -> Bool in
+            let left: Double = combined[lhs.id] ?? 0
+            let right: Double = combined[rhs.id] ?? 0
+            return left > right
         }
         guard ranked.count >= 3 else { return nil }
         let weekday = calendar.component(.weekday, from: date)
@@ -236,9 +250,12 @@ enum RecommendationService {
                 && (artists.contains(track.artist)
                     || (!genres.isEmpty && genres.contains(track.genre)))
         }
-        return Array(candidates
-            .sorted { (score[$0.id] ?? 0) > (score[$1.id] ?? 0) }
-            .prefix(10))
+        let sortedCandidates: [Track] = candidates.sorted { (lhs: Track, rhs: Track) -> Bool in
+            let left: Double = score[lhs.id] ?? 0
+            let right: Double = score[rhs.id] ?? 0
+            return left > right
+        }
+        return Array(sortedCandidates.prefix(10))
     }
 
     // MARK: - 統計
@@ -309,20 +326,32 @@ enum RecommendationService {
             return entry.snapshotTrack
         }
         result.topTracks4w = trackAgg4w.values
-            .sorted { ($0.count, $0.seconds) > ($1.count, $1.seconds) }
+            .sorted { (lhs, rhs) -> Bool in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.seconds > rhs.seconds
+            }
             .prefix(10)
             .map { (track: resolve($0.entry), count: $0.count, seconds: $0.seconds) }
         result.topArtists4w = artistAgg4w
             .map { (artist: $0.key, count: $0.value.count, seconds: $0.value.seconds) }
-            .sorted { ($0.count, $0.seconds) > ($1.count, $1.seconds) }
+            .sorted { (lhs, rhs) -> Bool in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.seconds > rhs.seconds
+            }
             .prefix(10).map { $0 }
         result.topTracksYear = trackAggYear.values
-            .sorted { ($0.count, $0.seconds) > ($1.count, $1.seconds) }
+            .sorted { (lhs, rhs) -> Bool in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.seconds > rhs.seconds
+            }
             .prefix(10)
             .map { (track: resolve($0.entry), count: $0.count, seconds: $0.seconds) }
         result.topArtistsYear = artistAggYear
             .map { (artist: $0.key, count: $0.value.count, seconds: $0.value.seconds) }
-            .sorted { ($0.count, $0.seconds) > ($1.count, $1.seconds) }
+            .sorted { (lhs, rhs) -> Bool in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.seconds > rhs.seconds
+            }
             .prefix(10).map { $0 }
         return result
     }
