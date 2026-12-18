@@ -28,7 +28,14 @@ struct Track: Identifiable, Codable, Hashable {
     var itunesTrackID: Int? = nil        // iTunes JP検索候補（タグ持ち回し用）
     var loudnessLUFS: Double? = nil      // 曲のラウドネス（音量統一用、YTM取り込み時に保存）
     var spotifyURI: String? = nil        // Spotifyプレイリスト取り込み元の曲URI（重複判定・再生時音源解決用）
-    var isStreaming: Bool { streamVideoID != nil || streamURLString != nil || qobuzTrackID != nil || spotifyURI != nil }
+    /// ローカルファイルがあればダウンロード済み（オフライン再生可）として扱う。
+    /// Spotify取り込み曲はダウンロード後もstreamVideoID/spotifyURIが残るため、
+    /// ファイルの有無を見ないと永久にストリーミング扱いになってしまう。
+    var isStreaming: Bool {
+        fileName == nil
+            && (streamVideoID != nil || streamURLString != nil
+                || qobuzTrackID != nil || spotifyURI != nil)
+    }
     var sourceLabel: String {
         if qobuzTrackID != nil { return "Qobuzロスレス" }
         if streamVideoID != nil { return "YouTube Music" }

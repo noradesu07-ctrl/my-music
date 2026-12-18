@@ -371,6 +371,24 @@ final class PlayerManager: NSObject, ObservableObject {
         start(current)
     }
 
+    /// ローカルファイルの実在URL。fileNameがあっても実ファイルが消えていればnil。
+    private func localFileURL(for track: Track) -> URL? {
+        guard let name = track.fileName else { return nil }
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 実質ストリーミング再生になるか。
+    /// ダウンロード済みでも実ファイルが欠損していれば、音源IDがある限り
+    /// ストリーミングへフォールバックする（ローカル再生で失敗させない保険）。
+    private func isEffectivelyStreaming(_ track: Track) -> Bool {
+        if track.isStreaming { return true }
+        guard track.fileName != nil, localFileURL(for: track) == nil else { return false }
+        return track.streamVideoID != nil || track.streamURLString != nil
+            || track.qobuzTrackID != nil || track.spotifyURI != nil
+    }
+
     private func start(_ track: Track) {
         if crossfadeStarting {
             crossfadeStarting = false
@@ -397,7 +415,8 @@ final class PlayerManager: NSObject, ObservableObject {
         current = track
         currentTime = 0
         duration = track.duration
-        knownDuration = track.isStreaming ? track.duration : 0
+        let effectivelyStreaming = isEffectivelyStreaming(track)
+        knownDuration = effectivelyStreaming ? track.duration : 0
         endedHandledFor = nil
         streamRetryCount = 0
         watchdogTask?.cancel(); watchdogTask = nil
@@ -407,18 +426,16 @@ final class PlayerManager: NSObject, ObservableObject {
         streamError = nil
         streamQualityLabel = ""
         wantsPlay = true
-        if AppSettings.offlineMode, track.isStreaming {
+        if AppSettings.offlineMode, effectivelyStreaming {
             isPlaying = false
             wantsPlay = false
             isBuffering = false
             streamError = "オフラインモード中はストリーミング再生できないよ（設定で切り替えられる）"
-        } else if track.isStreaming {
+        } else if effectivelyStreaming {
             isPlaying = true
             isBuffering = true
             streamTask = Task { await startStream(track) }
-        } else if let name = track.fileName {
-            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent(name)
+        } else if let url = localFileURL(for: track) {
             // ローカルもAVPlayerに統一して音量タップを通す。
             // Opus/WebM等AVPlayerで開けない形式だけ従来のAVAudioPlayerへ
             let ext = url.pathExtension.lowercased()
@@ -442,20 +459,26 @@ final class PlayerManager: NSObject, ObservableObject {
         } else {
             isPlaying = false
             wantsPlay = false
+            if track.fileName != nil {
+                streamError = "曲のファイルが見つからないよ。もう一度取り込んでみて"
+            }
         }
         startTimer()
         // 次曲のストリームを先読みして曲送りを即時に（データセーバー時はしない）
+        // ダウンロード済みの次曲はローカル再生になるので先読みしない
         if !AppSettings.dataSaver,
            let i = queue.firstIndex(of: track), i + 1 < queue.count {
             let next = queue[i + 1]
-            if let nextID = next.streamVideoID { YouTubeService.prefetch(videoID: nextID) }
-            if next.isStreaming && next.qobuzTrackID != nil {
+            if isEffectivelyStreaming(next), let nextID = next.streamVideoID {
+                YouTubeService.prefetch(videoID: nextID)
+            }
+            if isEffectivelyStreaming(next) && next.qobuzTrackID != nil {
                 QobuzService.shared.prefetch(title: next.title, artist: next.artist,
                                              album: next.album, duration: next.duration,
                                              qobuzID: next.qobuzTrackID)
             }
         }
-        if !track.isStreaming { onPlay?(track) }
+        if !effectivelyStreaming { onPlay?(track) }
         maybePrefetchAutoplay(for: track)
         updateNowPlayingInfo()
     }
@@ -776,7 +799,8 @@ final class PlayerManager: NSObject, ObservableObject {
         // 抽出中（streamPlayer未生成）でもwantsPlayだけ切り替わり、
         // 生成時にその状態で開始する
         syncPlaybackState()
-        if streamPlayer == nil, player == nil, current?.isStreaming == true {
+        if streamPlayer == nil, player == nil,
+           let current, isEffectivelyStreaming(current) {
             isPlaying = wantsPlay
             isBuffering = wantsPlay
         }
@@ -1003,10 +1027,10 @@ final class PlayerManager: NSObject, ObservableObject {
         guard remaining > 0, remaining <= 3 else { return }
         guard let next = deterministicNextTrack(), next.id != current.id else { return }
         gaplessPrefetchedFor = current.id
-        if let nextID = next.streamVideoID {
+        if isEffectivelyStreaming(next), let nextID = next.streamVideoID {
             YouTubeService.prefetch(videoID: nextID)
         }
-        if next.isStreaming, next.qobuzTrackID != nil, !AppSettings.dataSaver {
+        if isEffectivelyStreaming(next), next.qobuzTrackID != nil, !AppSettings.dataSaver {
             QobuzService.shared.prefetch(title: next.title, artist: next.artist,
                                          album: next.album, duration: next.duration,
                                          qobuzID: next.qobuzTrackID)

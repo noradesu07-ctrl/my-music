@@ -594,12 +594,11 @@ struct SpotifyPlaylistImportView: View {
         }
         doneText = "「\(name)」に\(collected.count)曲入れたよ"
             + (cancelled ? "（キャンセルしたので途中まで）" : "")
-        if !notFound.isEmpty || !failed.isEmpty || cancelled {
-            importResult = ImportResult(
-                playlistName: name, downloadedCount: downloadedCount,
-                reusedCount: reusedCount, notFound: notFound,
-                failed: failed, cancelled: cancelled)
-        }
+        // 全曲成功時も結果シートを出して、ダウンロードできた曲数を確認できるようにする
+        importResult = ImportResult(
+            playlistName: name, downloadedCount: downloadedCount,
+            reusedCount: reusedCount, notFound: notFound,
+            failed: failed, cancelled: cancelled)
     }
 
     private enum DownloadOutcome {
