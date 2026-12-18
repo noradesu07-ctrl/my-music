@@ -4,7 +4,7 @@ import Foundation
 /// 公式Web APIは2026年2月以降Premium所有者の開発者アプリ必須＋検索10件制限で
 /// 使えないため、公開embedページのトークン（約25分寿命）で
 /// Web Playerそのものの検索ランキングを引く（2026-12-17実測）。
-/// 未連携時は匿名トークン。Spotify連携（学習のみ）時はembed取得に
+/// 未連携時は匿名トークン。連携時は本人のプレイリスト取得にも使う（読み取り専用）。Spotify連携時はembed取得に
 /// sp_dc cookieを付けて本人のトークンにし、検索をパーソナライズする。
 /// 読み取り専用クエリのみで、Spotify側への書き込みは一切しない。
 /// 非公式経路なので、失敗したら空を返して呼び出し側がiTunes JP主軸へ
@@ -35,7 +35,7 @@ enum SpotifySearchService {
                                      authenticated: Bool)?
     private static var cache: [String: [STrack]] = [:]
 
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 4
         config.timeoutIntervalForResource = 6
@@ -145,7 +145,7 @@ enum SpotifySearchService {
 
     // MARK: - トークン
 
-    private static func accessToken() async -> String? {
+    static func accessToken() async -> String? {
         let credential = SpotifyCredentialStore.load()
         lock.lock()
         if let cached = cachedToken,
@@ -174,7 +174,7 @@ enum SpotifySearchService {
     }
 
     /// embedページからトークンを取る。sp_dcを付けると本人のトークンになる。
-    private static func fetchEmbedToken(spDc: String?, spT: String?)
+    static func fetchEmbedToken(spDc: String?, spT: String?)
         async -> (token: String, isAnonymous: Bool)? {
         guard let url = URL(string:
             "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M")
@@ -197,7 +197,7 @@ enum SpotifySearchService {
         return (token, isAnonymous)
     }
 
-    private static func clearToken() {
+    static func clearToken() {
         lock.lock(); cachedToken = nil; lock.unlock()
     }
 
@@ -211,9 +211,9 @@ enum SpotifySearchService {
         UserDefaults.standard.set(hash, forKey: hashDefaultsKey)
     }
 
-    /// open.spotify.com → メインバンドル → xpui-routes-searchチャンクから
-    /// searchDesktopのpersisted query hashを収穫する。
-    private static func harvestHash() async -> String? {
+    /// open.spotify.com → メインバンドル → 関連チャンクから
+    /// 指定operationのpersisted query hashを収穫する。
+    static func harvestHash(operation: String = "searchDesktop") async -> String? {
         guard let home = await fetchText("https://open.spotify.com/"),
               let bundleURL = firstCapture(
                 in: home,
@@ -221,27 +221,49 @@ enum SpotifySearchService {
                 ?? firstCapture(in: home, pattern: "(https://[^\"]*web-player\\.[a-f0-9]+\\.js)"),
               let bundle = await fetchText(bundleURL)
         else { return nil }
-        if let hash = hashInJS(bundle) { return hash }
-        // チャンクIDの対応表は引用符あり/なし両形式があり得る
-        let chunkHash = firstCapture(
-            in: bundle, pattern: "xpui-routes-search\"?\\s*:\\s*\"?([a-f0-9]{8,})")
-            ?? firstCapture(in: bundle,
-                            pattern: "xpui-routes-search\\.([a-f0-9]+)\\.js")
-        guard let chunkHash,
-              let chunk = await fetchText(
-                "https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.\(chunkHash).js")
-        else { return nil }
-        return hashInJS(chunk)
+        if let hash = hashInJS(bundle, operation: operation) { return hash }
+        // チャンクIDの対応表は引用符あり/なし両形式があり得る。
+        // operation名から当たりそうなチャンクを優先して数個だけ見る
+        let hints: [String]
+        switch operation {
+        case "searchDesktop": hints = ["xpui-routes-search"]
+        case "libraryV3": hints = ["xpui-routes-your-library", "xpui-routes-collection",
+                                   "xpui-routes-home"]
+        default: hints = ["xpui-routes-playlist", "xpui-routes-collection",
+                          "xpui-routes-your-library"]
+        }
+        var chunkNames = hints
+        if let regex = try? NSRegularExpression(
+            pattern: "(xpui-[a-z0-9-]*?(?:playlist|library|collection|search)[a-z0-9-]*)") {
+            for match in regex.matches(in: bundle,
+                                       range: NSRange(bundle.startIndex..., in: bundle)) {
+                if let range = Range(match.range(at: 1), in: bundle) {
+                    let name = String(bundle[range])
+                    if !chunkNames.contains(name) { chunkNames.append(name) }
+                }
+            }
+        }
+        for name in chunkNames.prefix(8) {
+            let chunkHash = firstCapture(
+                in: bundle, pattern: "\(name)\"?\\s*:\\s*\"?([a-f0-9]{8,})")
+                ?? firstCapture(in: bundle, pattern: "\(name)\\.([a-f0-9]+)\\.js")
+            guard let chunkHash,
+                  let chunk = await fetchText(
+                    "https://open.spotifycdn.com/cdn/build/web-player/\(name).\(chunkHash).js")
+            else { continue }
+            if let hash = hashInJS(chunk, operation: operation) { return hash }
+        }
+        return nil
     }
 
-    private static func hashInJS(_ js: String) -> String? {
+    private static func hashInJS(_ js: String, operation: String) -> String? {
         firstCapture(in: js,
-                     pattern: "\"searchDesktop\",\"query\",\"([a-f0-9]{64})\"")
+                     pattern: "\"\(operation)\",\"query\",\"([a-f0-9]{64})\"")
             ?? firstCapture(in: js,
-                            pattern: "searchDesktop.{0,60}?([a-f0-9]{64})")
+                            pattern: "\(operation).{0,60}?([a-f0-9]{64})")
     }
 
-    private static func fetchText(_ urlString: String) async -> String? {
+    static func fetchText(_ urlString: String) async -> String? {
         guard let url = URL(string: urlString),
               let (data, response) = try? await session.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200
@@ -249,7 +271,7 @@ enum SpotifySearchService {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func firstCapture(in text: String, pattern: String) -> String? {
+    static func firstCapture(in text: String, pattern: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(
                 in: text, range: NSRange(text.startIndex..., in: text)),
@@ -313,5 +335,242 @@ enum SpotifySearchService {
                           duration: Double(track.duration?.totalMilliseconds ?? 0) / 1000.0,
                           artworkURLString: artwork)
         }
+    }
+}
+
+// MARK: - 自分のプレイリスト取得（連携済みのみ・読み取り専用）
+
+extension SpotifySearchService {
+    struct SPlaylist: Identifiable, Hashable {
+        var id: String { uri }
+        let uri: String
+        let name: String
+        let ownerName: String
+        let artworkURLString: String?
+        var trackCount: Int? = nil
+    }
+
+    enum PlaylistError: Error {
+        case notLinked      // 未連携
+        case needsRelogin   // sp_dc失効（匿名に戻った）
+        case failed(String)
+        var message: String {
+            switch self {
+            case .notLinked: return "Spotifyに連携すると、自分のプレイリストを取り込めるよ"
+            case .needsRelogin: return "連携が切れてるみたい。再ログインしてね"
+            case .failed(let detail): return "プレイリストを取得できなかった（\(detail)）"
+            }
+        }
+    }
+
+    // 2026-10時点のWeb Playerキャプチャ由来のfallback hash。
+    // ローテーションで412になったらバンドルから収穫して自己修復する。
+    private static let libraryV3FallbackHash =
+        "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"
+    private static let fetchPlaylistFallbackHash =
+        "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"
+
+    /// 自分のライブラリにあるプレイリスト一覧（libraryV3、フォルダ内も展開）。
+    /// お気に入り（Liked Songs）は疑似URIで中身を引けないため含めない。
+    static func fetchMyPlaylists() async -> Result<[SPlaylist], PlaylistError> {
+        var playlists: [SPlaylist] = []
+        var offset = 0
+        while true {
+            let variables: [String: Any] = [
+                "order": NSNull(), "textFilter": "",
+                "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES",
+                             "PRERELEASES_V2", "CLIPS", "EVENTS"],
+                "limit": 50, "offset": offset,
+                "flatten": true, "expandedFolders": [],
+                "folderUri": NSNull(), "includeFoldersWhenFlattening": false,
+            ]
+            switch await pathfinder(operation: "libraryV3", variables: variables,
+                                    fallbackHash: libraryV3FallbackHash) {
+            case .failure(let error): return .failure(error)
+            case .success(let json):
+                let page = dict(dict(dict(json["data"])?["me"])?["libraryV3"])
+                let total = page?["totalCount"] as? Int ?? 0
+                let items = page?["items"] as? [[String: Any]] ?? []
+                for entry in items {
+                    guard let wrapper = dict(entry["item"]),
+                          wrapper["__typename"] as? String == "PlaylistResponseWrapper",
+                          let data = dict(wrapper["data"]),
+                          let uri = data["uri"] as? String,
+                          uri.hasPrefix("spotify:playlist:"),
+                          let name = data["name"] as? String else { continue }
+                    let owner = dict(dict(data["ownerV2"])?["data"])?["name"] as? String ?? ""
+                    playlists.append(SPlaylist(
+                        uri: uri, name: name, ownerName: owner,
+                        artworkURLString: playlistArtwork(data)))
+                }
+                offset += items.count
+                if items.isEmpty || offset >= total || offset >= 500 {
+                    return .success(playlists)
+                }
+            }
+        }
+    }
+
+    /// プレイリストの曲数（fetchPlaylistを1件だけ引いてtotalCountを見る）
+    static func playlistTrackCount(uri: String) async -> Int? {
+        let variables: [String: Any] = [
+            "uri": uri, "offset": 0, "limit": 1,
+            "enableWatchFeedEntrypoint": true,
+            "includeEpisodeContentRatingsV2": true,
+        ]
+        guard case .success(let json) = await pathfinder(
+            operation: "fetchPlaylist", variables: variables,
+            fallbackHash: fetchPlaylistFallbackHash) else { return nil }
+        return playlistContent(json)?["totalCount"] as? Int
+    }
+
+    /// プレイリスト内の全曲（fetchPlaylist→fetchPlaylistContentsでページング）。
+    /// エピソード等の曲でない項目は除く。
+    static func fetchPlaylistTracks(uri: String)
+        async -> Result<[STrack], PlaylistError> {
+        var tracks: [STrack] = []
+        var offset = 0
+        var total = Int.max
+        while offset < total {
+            let first = offset == 0
+            var variables: [String: Any] = [
+                "uri": uri, "offset": offset, "limit": 100,
+                "includeEpisodeContentRatingsV2": true,
+            ]
+            if first { variables["enableWatchFeedEntrypoint"] = true }
+            switch await pathfinder(
+                operation: first ? "fetchPlaylist" : "fetchPlaylistContents",
+                variables: variables, fallbackHash: fetchPlaylistFallbackHash) {
+            case .failure(let error): return .failure(error)
+            case .success(let json):
+                guard let content = playlistContent(json) else {
+                    return .failure(.failed("応答の形が想定と違う"))
+                }
+                total = content["totalCount"] as? Int ?? 0
+                let items = content["items"] as? [[String: Any]] ?? []
+                if items.isEmpty { return .success(tracks) }
+                for entry in items {
+                    guard let data = dict(dict(entry["itemV2"])?["data"]),
+                          let name = data["name"] as? String, !name.isEmpty,
+                          let trackURI = data["uri"] as? String,
+                          trackURI.hasPrefix("spotify:track:") else { continue }
+                    let artists = (dict(data["artists"])?["items"] as? [[String: Any]] ?? [])
+                        .compactMap { dict($0["profile"])?["name"] as? String }
+                    let album = dict(data["albumOfTrack"])
+                    let sources = dict(album?["coverArt"])?["sources"] as? [[String: Any]] ?? []
+                    let artwork = sources
+                        .filter { ($0["width"] as? Int ?? 0) >= 300 }
+                        .min { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }?["url"] as? String
+                        ?? sources.max { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }?["url"] as? String
+                    let ms = dict(data["trackDuration"])?["totalMilliseconds"] as? Int ?? 0
+                    tracks.append(STrack(
+                        uri: trackURI, title: name,
+                        artist: artists.joined(separator: ", "),
+                        album: album?["name"] as? String ?? "",
+                        duration: Double(ms) / 1000.0,
+                        artworkURLString: artwork))
+                }
+                offset += items.count
+            }
+        }
+        return .success(tracks)
+    }
+
+    // MARK: - pathfinder共通（本人のトークン必須）
+
+    private static func pathfinder(operation: String, variables: [String: Any],
+                                   fallbackHash: String)
+        async -> Result<[String: Any], PlaylistError> {
+        guard SpotifyCredentialStore.load() != nil else { return .failure(.notLinked) }
+        let key = "spotifyHash-\(operation)"
+        var hash = UserDefaults.standard.string(forKey: key) ?? fallbackHash
+        for attempt in 0..<3 {
+            guard let token = await authenticatedToken() else {
+                return .failure(.needsRelogin)
+            }
+            let (status, json) = await requestPathfinder(
+                operation: operation, variables: variables, token: token, hash: hash)
+            switch status {
+            case 200:
+                if let json { return .success(json) }
+                return .failure(.failed("応答を読めなかった"))
+            case 401 where attempt == 0:
+                clearToken()   // トークン失効。再取得してリトライ
+            case 412 where attempt < 2:
+                // hashローテーション。収穫して保存し、リトライ
+                guard let repaired = await harvestHash(operation: operation)
+                else { return .failure(.failed("Spotify側の仕様変更で取得できない")) }
+                hash = repaired
+                UserDefaults.standard.set(repaired, forKey: key)
+            default:
+                return .failure(.failed("HTTP \(status)"))
+            }
+        }
+        return .failure(.failed("リトライ上限"))
+    }
+
+    /// 本人のトークンだけを返す。匿名に戻ったら（sp_dc失効）nil。
+    private static func authenticatedToken() async -> String? {
+        guard let credential = SpotifyCredentialStore.load() else { return nil }
+        guard let fetched = await fetchEmbedToken(spDc: credential.spDc,
+                                                  spT: credential.spT)
+        else { return nil }
+        if fetched.isAnonymous {
+            NotificationCenter.default.post(
+                name: credentialExpiredNotification, object: nil)
+            return nil
+        }
+        return fetched.token
+    }
+
+    private static func requestPathfinder(operation: String,
+                                          variables: [String: Any],
+                                          token: String, hash: String)
+        async -> (Int, [String: Any]?) {
+        guard let url = URL(string: "https://api-partner.spotify.com/pathfinder/v2/query")
+        else { return (0, nil) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+        request.setValue("ja-JP", forHTTPHeaderField: "Accept-Language")
+        request.setValue("application/json;charset=UTF-8",
+                         forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "variables": variables,
+            "operationName": operation,
+            "extensions": ["persistedQuery": ["version": 1, "sha256Hash": hash]],
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        // 検索用sessionは4秒で打ち切るので、プレイリスト取得は長めのsessionで
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
+        config.httpCookieStorage = nil
+        config.httpCookieAcceptPolicy = .never
+        let longSession = URLSession(configuration: config)
+        guard let (data, response) = try? await longSession.data(for: request),
+              let http = response as? HTTPURLResponse else { return (0, nil) }
+        guard http.statusCode == 200 else { return (http.statusCode, nil) }
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (200, json)
+    }
+
+    private static func playlistContent(_ json: [String: Any]) -> [String: Any]? {
+        dict(dict(dict(json["data"])?["playlistV2"])?["content"])
+    }
+
+    private static func playlistArtwork(_ data: [String: Any]) -> String? {
+        let items = dict(data["images"])?["items"] as? [[String: Any]] ?? []
+        let sources = items.first?["sources"] as? [[String: Any]] ?? []
+        return sources
+            .filter { ($0["width"] as? Int ?? 0) >= 300 }
+            .min { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }?["url"] as? String
+            ?? (sources.first?["url"] as? String)
+    }
+
+    private static func dict(_ value: Any?) -> [String: Any]? {
+        value as? [String: Any]
     }
 }

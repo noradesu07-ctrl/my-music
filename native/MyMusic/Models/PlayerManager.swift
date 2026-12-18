@@ -462,7 +462,22 @@ final class PlayerManager: NSObject, ObservableObject {
 
     /// YouTube Music / 試聴URLのストリーミング再生（AVPlayer、バックグラウンド対応）
     /// 最高音質（Opus含む）を試し、AVPlayerが再生できない場合はAACへ自動切替する。
-    private func startStream(_ track: Track) async {
+    private func startStream(_ originalTrack: Track) async {
+        var track = originalTrack
+        // Spotify取り込みで音源未解決の曲は、再生時にYTMで探して紐付ける
+        if track.streamVideoID == nil, track.qobuzTrackID == nil,
+           track.streamURLString == nil, track.spotifyURI != nil {
+            if let songs = try? await YouTubeMusicService.searchSongs(
+                query: "\(track.title) \(track.artist)"),
+               let song = UnifiedSearch.bestMatch(
+                in: songs, title: track.title, artist: track.artist,
+                duration: track.duration,
+                fields: { ($0.title, $0.artist, $0.duration) }) {
+                track.streamVideoID = song.videoID
+                if current?.id == track.id { current = track }
+                LibraryStore.shared.update(track)
+            }
+        }
         do {
             // Qobuzロスレスを並行で探す。見つかればFLAC、駄目ならYTM（待ちは最大3秒）
             let skipQobuz = AppSettings.effectiveStreamingQuality == 0

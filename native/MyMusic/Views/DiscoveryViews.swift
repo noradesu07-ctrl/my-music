@@ -621,6 +621,7 @@ struct PlaylistEnhanceSection: View {
     @State private var suggestions: [Track] = []
     @State private var loading = false
     @State private var loaded = false
+    @State private var addedIDs: Set<UUID> = []
 
     var body: some View {
         Group {
@@ -667,7 +668,11 @@ struct PlaylistEnhanceSection: View {
     }
 
     private func suggestionRow(_ track: Track) -> some View {
-        let isLibraryTrack = library.tracks.contains { $0.id == track.id }
+        let inPlaylist = library.tracks(in: playlist).contains {
+            $0.id == track.id
+                || ($0.streamVideoID != nil && $0.streamVideoID == track.streamVideoID)
+        }
+        let added = addedIDs.contains(track.id) || inPlaylist
         return HStack(spacing: 12) {
             Button { player.play(track, in: [track]) } label: {
                 HStack(spacing: 12) {
@@ -683,31 +688,39 @@ struct PlaylistEnhanceSection: View {
                             .foregroundStyle(Theme.sub).lineLimit(1)
                     }
                 }
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             Spacer()
-            if isLibraryTrack {
-                Button {
-                    Haptics.success()
-                    library.addToPlaylist(track, playlist: playlist)
-                    suggestions.removeAll { $0.id == track.id }
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 24)).foregroundStyle(Theme.green)
-                        .frame(width: 44, height: 44).expandedHitArea(8)
+            Button {
+                guard !added else { return }
+                Haptics.success()
+                // 未ダウンロード曲はストリーミング曲としてライブラリへ入れてから
+                // プレイリストに追加する（ユーザーの明示操作のみ）
+                let existing = library.tracks.first {
+                    $0.id == track.id
+                        || ($0.streamVideoID != nil
+                            && $0.streamVideoID == track.streamVideoID)
                 }
-                .buttonStyle(PressableStyle())
-            } else {
-                Button {
-                    Haptics.selection()
-                    player.addToQueue(track)
-                } label: {
-                    Image(systemName: "text.append")
-                        .font(.system(size: 18)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44).expandedHitArea(8)
+                let target: Track
+                if let existing {
+                    target = existing
+                } else {
+                    library.add(track)
+                    target = track
                 }
-                .buttonStyle(PressableStyle())
+                library.addToPlaylist(target, playlist: playlist)
+                addedIDs.insert(track.id)
+            } label: {
+                Image(systemName: added ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Theme.green)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
+            .disabled(added)
+            .accessibilityLabel(added ? "追加済み" : "プレイリストに追加")
         }
         .fullRowHitArea(minHeight: 58)
     }
@@ -730,7 +743,30 @@ struct PlaylistEnhanceSection: View {
             }
             result += Array(fresh.prefix(5))
         }
-        suggestions = result
+        // ジャケットURLが無いおすすめはiTunes JP候補で補完する
+        // （表示側JacketViewがURLから取得・キャッシュする）
+        suggestions = await withTaskGroup(of: (Int, Track).self) { group in
+            for (index, track) in result.enumerated() {
+                group.addTask {
+                    var track = track
+                    if track.artworkFileName == nil,
+                       (track.artworkURLString ?? "").isEmpty,
+                       let candidates = try? await MetadataService.search(
+                           title: track.title, artist: track.artist),
+                       let best = MetadataService.best(
+                           from: candidates, title: track.title,
+                           artist: track.artist, duration: track.duration),
+                       let art = best.artworkURL {
+                        track.artworkURLString = art.absoluteString
+                        if track.album.isEmpty { track.album = best.album }
+                    }
+                    return (index, track)
+                }
+            }
+            var enriched = result
+            for await (index, track) in group { enriched[index] = track }
+            return enriched
+        }
     }
 }
 

@@ -187,6 +187,28 @@ final class LibraryStore: ObservableObject {
         save()
     }
 
+    /// Spotifyプレイリスト取り込み：曲をまとめて登録し、プレイリストを作る（保存は1回）。
+    /// replaceExisting=trueなら同名プレイリストの中身を置き換える。
+    /// 既存曲（同じid）は登録し直さず、プレイリストへの参照だけ張る。
+    @discardableResult
+    func importPlaylist(name: String, tracks newTracks: [Track],
+                        replaceExisting: Bool) -> Playlist {
+        let existingIDs = Set(tracks.map(\.id))
+        let fresh = newTracks.filter { !existingIDs.contains($0.id) }
+        tracks.insert(contentsOf: fresh, at: 0)
+        let playlist: Playlist
+        if replaceExisting,
+           let i = playlists.firstIndex(where: { $0.name == name }) {
+            playlists[i].trackIDs = newTracks.map(\.id)
+            playlist = playlists[i]
+        } else {
+            playlist = Playlist(name: name, trackIDs: newTracks.map(\.id))
+            playlists.append(playlist)
+        }
+        save()
+        return playlist
+    }
+
     func addToPlaylist(_ track: Track, playlist: Playlist) {
         guard let i = playlists.firstIndex(where: { $0.id == playlist.id }),
               !playlists[i].trackIDs.contains(track.id) else { return }

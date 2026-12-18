@@ -100,9 +100,22 @@ struct JacketView: View {
     var radius: CGFloat = 4
     /// trueなら親のフレームに追従する（matchedGeometry遷移で伸縮させる用）
     var flexible: Bool = false
+    @State private var remoteImage: UIImage? = nil
+
+    /// オンラインジャケットのメモリキャッシュ（再表示でちらつかせない）
+    private static let remoteCache = NSCache<NSString, UIImage>()
+
+    private var remoteURL: URL? {
+        guard let string = track.artworkURLString, !string.isEmpty else { return nil }
+        // 一覧表示では小さい画像で十分。YTMのサイズ指定を落として軽くする
+        let small = string.replacingOccurrences(
+            of: #"=w\d+-h\d+"#, with: "=w226-h226", options: .regularExpression)
+        return URL(string: small)
+    }
+
     var body: some View {
         Group {
-            if let image = library.artworkImage(for: track, maxPixel: Int(size * 3)) {
+            if let image = library.artworkImage(for: track, maxPixel: Int(size * 3)) ?? remoteImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -122,6 +135,20 @@ struct JacketView: View {
         .frame(maxWidth: flexible ? .infinity : nil, maxHeight: flexible ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: radius))
         .overlay(RoundedRectangle(cornerRadius: radius).stroke(Theme.hairline, lineWidth: 0.5))
+        .task(id: remoteURL?.absoluteString) {
+            // ローカルジャケットが無い曲（おすすめ・ストリーミング）はURLから取得
+            guard track.artworkFileName == nil, let url = remoteURL else { return }
+            let key = url.absoluteString as NSString
+            if let cached = Self.remoteCache.object(forKey: key) {
+                remoteImage = cached
+                return
+            }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = UIImage(data: data) else { return }
+            Self.remoteCache.setObject(image, forKey: key)
+            remoteImage = image
+        }
     }
 }
 

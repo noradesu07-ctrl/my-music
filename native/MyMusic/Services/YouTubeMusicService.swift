@@ -233,9 +233,7 @@ enum YouTubeMusicService {
         if parts.count > 1, Int(parts[1]) == nil { album = parts[1] }
         let duration = parseDuration(runsText(row["lengthText"])) ?? 0
         var artworkURL: URL? = nil
-        if let thumb = row["thumbnail"] as? [String: Any],
-           let thumbs = thumb["thumbnails"] as? [[String: Any]],
-           let urlString = thumbs.last?["url"] as? String {
+        if let urlString = findThumbnailURL(row) {
             artworkURL = URL(string: urlString.replacingOccurrences(
                 of: #"=w\d+-h\d+"#, with: "=w1080-h1080",
                 options: .regularExpression))
@@ -247,6 +245,25 @@ enum YouTubeMusicService {
                 of: "=w1080-h1080", with: "=w226-h226"))
         }
         return song
+    }
+
+    /// 行の中のどこにあっても thumbnails 配列から最大のURLを拾う
+    /// （thumbnail / musicThumbnailRenderer 等、形が変わっても拾えるように）
+    private static func findThumbnailURL(_ object: Any) -> String? {
+        if let dict = object as? [String: Any] {
+            if let thumbs = dict["thumbnails"] as? [[String: Any]],
+               let url = thumbs.last?["url"] as? String, !url.isEmpty {
+                return url
+            }
+            for value in dict.values {
+                if let hit = findThumbnailURL(value) { return hit }
+            }
+        } else if let array = object as? [Any] {
+            for value in array {
+                if let hit = findThumbnailURL(value) { return hit }
+            }
+        }
+        return nil
     }
 
     // MARK: - 検索サジェスト
