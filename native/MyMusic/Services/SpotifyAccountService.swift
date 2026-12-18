@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Spotifyアカウント連携。
@@ -260,7 +261,7 @@ struct SpotifySettingsCard: View {
                                      ? Theme.green
                                      : (service.needsRelogin ? .orange : Theme.sub))
             }
-            Text("ログインすると検索の並びが自分のSpotifyの学習に合うようになるよ。自分のプレイリストを選んでMyMusicに取り込むこともできる。曲の自動追加はしません。Spotify側に書き込みもしません。")
+            Text("ログインすると検索の並びが自分のSpotifyの学習に合うようになるよ。自分のプレイリストを選ぶと、曲をYouTube MusicからダウンロードしてMyMusicに取り込める（ジャケットや曲名はSpotifyのまま）。見つからない曲は一覧でお知らせするよ。曲の自動追加はしません。Spotify側に書き込みもしません。")
                 .font(.system(size: 13)).foregroundStyle(Theme.sub)
             HStack(spacing: 10) {
                 Button {
@@ -324,6 +325,19 @@ struct SpotifyPlaylistImportView: View {
     @State private var progressText = ""
     @State private var doneText = ""
     @State private var duplicateTarget: SpotifySearchService.SPlaylist? = nil
+    @State private var importTask: Task<Void, Never>? = nil
+    @State private var importResult: ImportResult? = nil
+
+    /// 取り込み結果（見つからなかった曲の一覧表示用）
+    struct ImportResult: Identifiable {
+        let id = UUID()
+        let playlistName: String
+        let downloadedCount: Int
+        let reusedCount: Int
+        let notFound: [SpotifySearchService.STrack]
+        let failed: [(track: SpotifySearchService.STrack, reason: String)]
+        let cancelled: Bool
+    }
 
     var body: some View {
         NavigationStack {
@@ -407,9 +421,13 @@ struct SpotifyPlaylistImportView: View {
                     Button("閉じる") { dismiss() }
                 }
             }
+            .interactiveDismissDisabled(importingURI != nil)
             .sheet(isPresented: $showLogin, onDismiss: {
                 if service.linked { Task { await load() } }
             }) { SpotifyLoginView() }
+            .sheet(item: $importResult) { result in
+                importResultView(result)
+            }
             .confirmationDialog(
                 "同じ名前のプレイリストがMyMusicにあるよ",
                 isPresented: Binding(
@@ -418,13 +436,13 @@ struct SpotifyPlaylistImportView: View {
                 titleVisibility: .visible) {
                 Button("中身を置き換える") {
                     if let target = duplicateTarget {
-                        Task { await importPlaylist(target, replaceExisting: true) }
+                        startImport(target, replaceExisting: true)
                     }
                     duplicateTarget = nil
                 }
                 Button("別名で追加する") {
                     if let target = duplicateTarget {
-                        Task { await importPlaylist(target, replaceExisting: false) }
+                        startImport(target, replaceExisting: false)
                     }
                     duplicateTarget = nil
                 }
@@ -450,10 +468,18 @@ struct SpotifyPlaylistImportView: View {
             Spacer()
             if importingURI == playlist.uri {
                 VStack(alignment: .trailing, spacing: 4) {
-                    ProgressView().tint(Theme.green)
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.green)
+                        Button("キャンセル") { importTask?.cancel() }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 36)
+                    }
                     if !progressText.isEmpty {
                         Text(progressText)
                             .font(.system(size: 12)).foregroundStyle(Theme.sub)
+                            .multilineTextAlignment(.trailing)
                     }
                 }
             } else {
@@ -461,7 +487,7 @@ struct SpotifyPlaylistImportView: View {
                     if library.playlists.contains(where: { $0.name == playlist.name }) {
                         duplicateTarget = playlist
                     } else {
-                        Task { await importPlaylist(playlist, replaceExisting: false) }
+                        startImport(playlist, replaceExisting: false)
                     }
                 } label: {
                     Text("取り込む")
@@ -511,14 +537,24 @@ struct SpotifyPlaylistImportView: View {
         }
     }
 
-    /// 取り込み本体：曲一覧取得→音源（YTM）紐付け→ライブラリ登録。
-    /// 音源が見つからない曲もSpotify情報のまま入れて、再生時に再解決する。
+    private func startImport(_ playlist: SpotifySearchService.SPlaylist,
+                             replaceExisting: Bool) {
+        importTask = Task {
+            await importPlaylist(playlist, replaceExisting: replaceExisting)
+        }
+    }
+
+    /// 取り込み本体：曲一覧取得→1曲ずつYTMで特定して実際にダウンロード。
+    /// ジャケット・曲名・アーティスト・アルバムはSpotifyのものをそのまま使う。
+    /// YTMで見つからない曲はプレイリストに入れず、完了後に一覧で知らせる。
+    /// 既にダウンロード済みの曲は再ダウンロードしない。
+    /// キャンセル時はそこまでにダウンロードできた曲でプレイリストを作る。
     private func importPlaylist(_ playlist: SpotifySearchService.SPlaylist,
                                 replaceExisting: Bool) async {
         importingURI = playlist.uri
         doneText = ""
         progressText = "曲を取得中…"
-        defer { importingURI = nil; progressText = "" }
+        defer { importingURI = nil; progressText = ""; importTask = nil }
         let spotifyTracks: [SpotifySearchService.STrack]
         switch await SpotifySearchService.fetchPlaylistTracks(uri: playlist.uri) {
         case .success(let fetched): spotifyTracks = fetched
@@ -530,40 +566,159 @@ struct SpotifyPlaylistImportView: View {
             doneText = "「\(playlist.name)」には取り込める曲がなかった"
             return
         }
-        // 既存曲は再利用して重複登録を避ける（spotifyURI→音源ID→題名+歌手+長さ）
-        var resolved: [Int: Track] = [:]
-        var toResolve: [(Int, SpotifySearchService.STrack)] = []
+        var collected: [Track] = []
+        var notFound: [SpotifySearchService.STrack] = []
+        var failed: [(track: SpotifySearchService.STrack, reason: String)] = []
+        var downloadedCount = 0
+        var reusedCount = 0
+        var cancelled = false
         for (index, sp) in spotifyTracks.enumerated() {
-            if let existing = existingTrack(for: sp) {
-                resolved[index] = existing
-            } else {
-                toResolve.append((index, sp))
+            if Task.isCancelled { cancelled = true; break }
+            progressText = "ダウンロード中 \(index + 1)/\(spotifyTracks.count)「\(sp.title)」"
+            switch await downloadTrack(sp) {
+            case .downloaded(let track):
+                collected.append(track); downloadedCount += 1
+            case .reused(let track):
+                collected.append(track); reusedCount += 1
+            case .notFound:
+                notFound.append(sp)
+            case .failed(let reason):
+                failed.append((sp, reason))
             }
         }
-        var done = resolved.count
-        progressText = "音源を探し中 \(done)/\(spotifyTracks.count)"
-        // 4並列でYTM紐付け
-        await withTaskGroup(of: (Int, Track).self) { group in
-            var iterator = toResolve.makeIterator()
-            func addNext() {
-                guard let (index, sp) = iterator.next() else { return }
-                group.addTask { (index, await Self.resolveTrack(sp)) }
-            }
-            for _ in 0..<4 { addNext() }
-            for await (index, track) in group {
-                resolved[index] = track
-                done += 1
-                progressText = "音源を探し中 \(done)/\(spotifyTracks.count)"
-                addNext()
-            }
-        }
-        let tracks = spotifyTracks.indices.compactMap { resolved[$0] }
         let name = replaceExisting ? playlist.name : uniqueName(playlist.name)
-        library.importPlaylist(name: name, tracks: tracks,
-                               replaceExisting: replaceExisting)
-        let unresolved = tracks.filter { $0.streamVideoID == nil }.count
-        doneText = "「\(name)」を\(tracks.count)曲取り込んだよ"
-            + (unresolved > 0 ? "（音源未確定\(unresolved)曲は再生時に探す）" : "")
+        if !collected.isEmpty {
+            // ダウンロード済み0曲の時は既存プレイリストを消さない
+            library.importPlaylist(name: name, tracks: collected,
+                                   replaceExisting: replaceExisting)
+        }
+        doneText = "「\(name)」に\(collected.count)曲入れたよ"
+            + (cancelled ? "（キャンセルしたので途中まで）" : "")
+        if !notFound.isEmpty || !failed.isEmpty || cancelled {
+            importResult = ImportResult(
+                playlistName: name, downloadedCount: downloadedCount,
+                reusedCount: reusedCount, notFound: notFound,
+                failed: failed, cancelled: cancelled)
+        }
+    }
+
+    private enum DownloadOutcome {
+        case downloaded(Track)
+        case reused(Track)
+        case notFound
+        case failed(String)
+    }
+
+    /// 1曲をYTMからダウンロードしてライブラリへ登録する。
+    /// メタデータとジャケットはSpotifyのものを使う（YTM表記で上書きしない）。
+    private func downloadTrack(_ sp: SpotifySearchService.STrack) async -> DownloadOutcome {
+        let existing = existingTrack(for: sp)
+        // 既にダウンロード済みなら再ダウンロードせず、表示情報だけSpotifyに合わせる
+        if let existing, let fileName = existing.fileName,
+           FileManager.default.fileExists(
+               atPath: library.documentsURL.appendingPathComponent(fileName).path) {
+            var track = existing
+            applySpotifyMetadata(sp, to: &track)
+            await saveSpotifyArtwork(sp, to: &track)
+            library.update(track)
+            return .reused(track)
+        }
+        // 音源特定：既存曲にvideoIDがあればそれを使い、無ければYTM検索でbestMatch
+        var videoID = existing?.streamVideoID
+        if videoID == nil {
+            guard let songs = try? await YouTubeMusicService.searchSongs(
+                      query: "\(sp.title) \(sp.artist)"),
+                  let song = UnifiedSearch.bestMatch(
+                      in: songs, title: sp.title, artist: sp.artist,
+                      duration: sp.duration,
+                      fields: { ($0.title, $0.artist, $0.duration) })
+            else { return .notFound }
+            videoID = song.videoID
+        }
+        guard let videoID else { return .notFound }
+        if Task.isCancelled { return .failed("キャンセル") }
+        // 歌詞はYTM公式を並行取得（取れなくても取り込みは続ける）
+        async let lyricsTask = YouTubeMusicService.fetchLyrics(videoID: videoID)
+        let downloaded: (url: URL, qualityLabel: String, loudnessLUFS: Double?)
+        do {
+            downloaded = try await YouTubeService.downloadAudio(videoID: videoID) { _ in }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        var track = existing ?? Track(title: sp.title, artist: sp.artist)
+        applySpotifyMetadata(sp, to: &track)
+        track.streamVideoID = videoID
+        track.sourceURL = "https://www.youtube.com/watch?v=\(videoID)"
+        if let loudness = downloaded.loudnessLUFS { track.loudnessLUFS = loudness }
+        if track.lyrics.isEmpty, let lyrics = await lyricsTask, !lyrics.isEmpty {
+            track.lyrics = lyrics.synced
+            track.plainLyrics = lyrics.plain
+        }
+        // Documentsへ配置（同名ファイルが別曲のものなら連番を付ける）
+        let ext = downloaded.url.pathExtension.isEmpty
+            ? "m4a" : downloaded.url.pathExtension
+        let safeName = "\(sp.artist) - \(sp.title)"
+            .replacingOccurrences(of: "/", with: "_")
+        var dest = library.documentsURL.appendingPathComponent(safeName + "." + ext)
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: dest.path),
+              library.tracks.contains(where: {
+                  $0.fileName == dest.lastPathComponent && $0.id != track.id }) {
+            dest = library.documentsURL
+                .appendingPathComponent("\(safeName) (\(suffix))." + ext)
+            suffix += 1
+        }
+        do {
+            if dest.standardizedFileURL != downloaded.url.standardizedFileURL {
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.copyItem(at: downloaded.url, to: dest)
+            }
+        } catch {
+            return .failed("保存に失敗しました：\(error.localizedDescription)")
+        }
+        track.fileName = dest.lastPathComponent
+        await saveSpotifyArtwork(sp, to: &track)
+        let artworkData = track.artworkFileName.flatMap {
+            try? Data(contentsOf: library.artworkDirectory.appendingPathComponent($0))
+        }
+        try? TagWriter.writeMP3Tags(to: dest, track: track, artworkData: artworkData)
+        TagWriter.writeLRC(for: track, beside: dest)
+        if existing == nil {
+            library.add(track)
+        } else {
+            library.update(track)
+        }
+        // 軽量化（設定ON時。既存の取り込みと同じ処理）
+        if AudioCompressor.compressOnImport {
+            _ = try? await AudioCompressor.compressTrack(track, library: library)
+            if let updated = library.tracks.first(where: { $0.id == track.id }) {
+                track = updated
+            }
+        }
+        return .downloaded(track)
+    }
+
+    /// 曲名・アーティスト・アルバム・長さ・ジャケットURLはSpotifyのまま
+    private func applySpotifyMetadata(_ sp: SpotifySearchService.STrack,
+                                      to track: inout Track) {
+        track.title = sp.title
+        track.artist = sp.artist
+        track.album = sp.album
+        if sp.duration > 0 { track.duration = sp.duration }
+        track.spotifyURI = sp.uri
+        if let artwork = sp.artworkURLString { track.artworkURLString = artwork }
+    }
+
+    /// Spotifyのジャケット画像をダウンロードして保存する
+    private func saveSpotifyArtwork(_ sp: SpotifySearchService.STrack,
+                                    to track: inout Track) async {
+        guard let urlString = sp.artworkURLString,
+              let url = URL(string: urlString),
+              let data = await MetadataService.downloadArtwork(url) else { return }
+        track.artworkFileName = library.saveArtwork(data, for: track.id)
+        if let image = UIImage(data: data) {
+            track.hue = ArtworkColor.extract(image).hue
+        }
     }
 
     private func existingTrack(for sp: SpotifySearchService.STrack) -> Track? {
@@ -585,23 +740,63 @@ struct SpotifyPlaylistImportView: View {
         return "\(name) (\(n))"
     }
 
-    private static func resolveTrack(_ sp: SpotifySearchService.STrack) async -> Track {
-        var track = Track(title: sp.title, artist: sp.artist, album: sp.album,
-                          duration: sp.duration)
-        track.spotifyURI = sp.uri
-        track.artworkURLString = sp.artworkURLString
-        if let songs = try? await YouTubeMusicService.searchSongs(
-            query: "\(sp.title) \(sp.artist)"),
-           let song = UnifiedSearch.bestMatch(
-            in: songs, title: sp.title, artist: sp.artist,
-            duration: sp.duration,
-            fields: { ($0.title, $0.artist, $0.duration) }) {
-            track.streamVideoID = song.videoID
-            track.sourceURL = "https://www.youtube.com/watch?v=\(song.videoID)"
-            if track.artworkURLString == nil {
-                track.artworkURLString = song.artworkURL?.absoluteString
+    /// 取り込み結果：見つからなかった曲の一覧（スクロール可）
+    private func importResultView(_ result: ImportResult) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("「\(result.playlistName)」の取り込み結果")
+                        .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                    Text("ダウンロード\(result.downloadedCount)曲"
+                         + (result.reusedCount > 0
+                            ? "・ダウンロード済み\(result.reusedCount)曲" : "")
+                         + (result.cancelled ? "（キャンセルしたので途中まで）" : ""))
+                        .font(.system(size: 14)).foregroundStyle(Theme.sub)
+                    if !result.notFound.isEmpty {
+                        Text("\(result.notFound.count)曲が見つかりませんでした。ファイルから追加してください")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        ForEach(result.notFound) { sp in
+                            missingRow(sp)
+                        }
+                    }
+                    if !result.failed.isEmpty {
+                        Text("\(result.failed.count)曲はダウンロードに失敗しました。もう一度取り込むと再試行できます")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        ForEach(result.failed, id: \.track.uri) { item in
+                            missingRow(item.track)
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(ScreenBackground())
+            .navigationTitle("取り込み結果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { importResult = nil }
+                }
             }
         }
-        return track
+    }
+
+    private func missingRow(_ sp: SpotifySearchService.STrack) -> some View {
+        HStack(spacing: 12) {
+            JacketView(track: {
+                var t = Track(title: sp.title, artist: sp.artist)
+                t.artworkURLString = sp.artworkURLString
+                return t
+            }(), size: 44, radius: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sp.title)
+                    .font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
+                Text(sp.artist)
+                    .font(.system(size: 13)).foregroundStyle(Theme.sub).lineLimit(1)
+            }
+            Spacer()
+        }
     }
 }
