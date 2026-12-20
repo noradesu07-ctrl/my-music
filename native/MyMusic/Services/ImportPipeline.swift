@@ -63,8 +63,21 @@ final class ImportPipeline: ObservableObject {
 
     var isBusy: Bool { step != .idle && step != .done }
 
-    /// ライブラリ追加（YouTube Musicから保存する）
+    /// ライブラリ追加（YouTube Musicから保存する）。
+    /// 音源未解決の曲（日本のトップソング等）は先にYTMで探して紐付ける。
     func startStreaming(_ track: Track) async {
+        var track = track
+        if track.streamVideoID == nil {
+            if let songs = try? await YouTubeMusicService.searchSongs(
+                query: "\(track.title) \(track.artist)"),
+               let song = UnifiedSearch.bestMatch(
+                in: songs, title: track.title, artist: track.artist,
+                duration: track.duration,
+                fields: { ($0.title, $0.artist, $0.duration) }) {
+                track.streamVideoID = song.videoID
+                if track.duration <= 0 { track.duration = song.duration }
+            }
+        }
         guard let videoID = track.streamVideoID else {
             errorMessage = "この曲はYouTube Musicにありません"
             return

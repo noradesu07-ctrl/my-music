@@ -652,7 +652,23 @@ final class PlayerManager: NSObject, ObservableObject {
                       self.current?.id == trackID,
                       let i = self.queue.firstIndex(where: { $0.id == trackID }),
                       i + 1 < self.queue.count else { return }
-                let next = self.queue[i + 1]
+                var next = self.queue[i + 1]
+                // 音源未解決の次曲（日本のトップソング等）は先にYTMで紐付けてから
+                // 先読みし、曲送り時の検索待ちを無くす
+                if next.streamVideoID == nil, next.streamURLString == nil,
+                   next.fileName == nil,
+                   let songs = try? await YouTubeMusicService.searchSongs(
+                    query: "\(next.title) \(next.artist)"),
+                   let song = UnifiedSearch.bestMatch(
+                    in: songs, title: next.title, artist: next.artist,
+                    duration: next.duration,
+                    fields: { ($0.title, $0.artist, $0.duration) }) {
+                    next.streamVideoID = song.videoID
+                    if next.duration <= 0 { next.duration = song.duration }
+                    guard !Task.isCancelled, self.current?.id == trackID else { return }
+                    self.queue = self.queue.map { $0.id == next.id ? next : $0 }
+                    LibraryStore.shared.update(next)
+                }
                 if self.isEffectivelyStreaming(next), let nextID = next.streamVideoID {
                     YouTubeService.prefetch(videoID: nextID, warm: true,
                                             priority: .userInitiated)
@@ -675,10 +691,10 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 最高音質（Opus含む）を試し、AVPlayerが再生できない場合はAACへ自動切替する。
     private func startStream(_ originalTrack: Track) async {
         var track = originalTrack
-        // 音源未解決の曲（Spotify取り込み・旧バージョンの曲）は再生時にYTMで探して紐付ける
+        // 音源未解決の曲（Spotify取り込み・日本のトップソング・旧バージョンの曲）は
+        // 再生時にYTMで探して紐付ける
         if track.streamVideoID == nil,
-           track.streamURLString == nil,
-           track.spotifyURI != nil || track.qobuzTrackID != nil {
+           track.streamURLString == nil {
             if let songs = try? await YouTubeMusicService.searchSongs(
                 query: "\(track.title) \(track.artist)"),
                let song = UnifiedSearch.bestMatch(
@@ -686,7 +702,13 @@ final class PlayerManager: NSObject, ObservableObject {
                 duration: track.duration,
                 fields: { ($0.title, $0.artist, $0.duration) }) {
                 track.streamVideoID = song.videoID
-                if current?.id == track.id { current = track }
+                if track.duration <= 0 { track.duration = song.duration }
+                if current?.id == track.id {
+                    current = track
+                    if duration <= 0 { duration = track.duration }
+                    knownDuration = track.duration
+                }
+                queue = queue.map { $0.id == track.id ? track : $0 }
                 LibraryStore.shared.update(track)
             }
         }

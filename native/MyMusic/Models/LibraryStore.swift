@@ -41,7 +41,10 @@ final class LibraryStore: ObservableObject {
         if let data = try? Data(contentsOf: indexURL),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             // v0.2以前のデモ曲（fileNameなし）は移行時に除去。初回起動は空ライブラリ
-            tracks = saved.filter { $0.fileName != nil || $0.isStreaming }
+            tracks = saved.filter {
+                $0.fileName != nil || $0.streamVideoID != nil
+                    || $0.streamURLString != nil || $0.spotifyURI != nil
+            }
         } else {
             tracks = []
         }

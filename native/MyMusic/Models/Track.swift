@@ -31,11 +31,9 @@ struct Track: Identifiable, Codable, Hashable {
     /// ローカルファイルがあればダウンロード済み（オフライン再生可）として扱う。
     /// Spotify取り込み曲はダウンロード後もstreamVideoID/spotifyURIが残るため、
     /// ファイルの有無を見ないと永久にストリーミング扱いになってしまう。
-    var isStreaming: Bool {
-        fileName == nil
-            && (streamVideoID != nil || streamURLString != nil
-                || spotifyURI != nil)
-    }
+    /// 逆に音源IDがまだ無い曲（日本のトップソング等）も、ファイルが無ければ
+    /// ストリーミング扱いにして再生時にYTMで紐付ける。
+    var isStreaming: Bool { fileName == nil }
     var sourceLabel: String {
         if streamVideoID != nil { return "YouTube Music" }
         if streamURLString != nil { return "iTunes試聴（30秒）" }

@@ -552,7 +552,7 @@ struct SearchView: View {
         }
     }
 
-    /// 日本のトップソング（iTunes RSS）。タップでその曲を検索する
+    /// 日本のトップソング（iTunes RSS）。タップで直接再生し、順位順にキュー再生する
     private var chartSection: some View {
         VStack(alignment: .leading, spacing: 11) {
             Text("日本のトップソング")
@@ -561,7 +561,7 @@ struct SearchView: View {
                 LazyHStack(spacing: 14) {
                     ForEach(chartSongs) { song in
                         Button {
-                            query = "\(song.title) \(song.artist)"
+                            playChart(song)
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 ZStack(alignment: .bottomLeading) {
@@ -583,7 +583,9 @@ struct SearchView: View {
                                 }
                                 Text(song.title)
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white).lineLimit(1)
+                                    .foregroundStyle(isCurrentChartSong(song)
+                                                     ? Theme.green : .white)
+                                    .lineLimit(1)
                                 Text(song.artist)
                                     .font(.system(size: 12))
                                     .foregroundStyle(Theme.sub).lineLimit(1)
@@ -592,12 +594,58 @@ struct SearchView: View {
                             .expandedHitArea(6)
                         }
                         .buttonStyle(PressableStyle())
+                        .contextMenu {
+                            Button { playChart(song) } label: {
+                                Label("再生", systemImage: "play.fill")
+                            }
+                            Button {
+                                query = "\(song.title) \(song.artist)"
+                            } label: {
+                                Label("検索する", systemImage: "magnifyingglass")
+                            }
+                            Button {
+                                library.artistRequest = ArtistRequest(name: song.artist)
+                            } label: {
+                                Label("アーティストを見る", systemImage: "person")
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, 2)
             }
             .scrollClipDisabled()
         }
+    }
+
+    /// トップソングを直接再生する。チャート全体を順位順のキューにし、
+    /// 次曲は次の順位の曲になる。音源未解決の曲は再生時に
+    /// PlayerManagerがYTMで探して紐付ける。ライブラリに同じ曲があれば
+    /// その曲（ダウンロード済み等）を優先する。
+    private func playChart(_ song: ChartSong) {
+        Haptics.selection()
+        let tracks = chartSongs.map(chartTrack)
+        guard let tapped = tracks.first(where: {
+            $0.title == song.title && $0.artist == song.artist
+        }) else { return }
+        player.play(tapped, in: tracks)
+    }
+
+    private func chartTrack(_ song: ChartSong) -> Track {
+        if let existing = library.tracks.first(where: {
+            $0.title.localizedCaseInsensitiveCompare(song.title) == .orderedSame
+                && $0.artist.localizedCaseInsensitiveCompare(song.artist) == .orderedSame
+        }) {
+            return existing
+        }
+        var track = Track(title: song.title, artist: song.artist)
+        track.artworkURLString = song.artworkURL?.absoluteString
+        return track
+    }
+
+    private func isCurrentChartSong(_ song: ChartSong) -> Bool {
+        guard let current = player.current else { return false }
+        return current.title.localizedCaseInsensitiveCompare(song.title) == .orderedSame
+            && current.artist.localizedCaseInsensitiveCompare(song.artist) == .orderedSame
     }
 
     private var categoryTiles: some View {
