@@ -856,7 +856,7 @@ struct Phase3SettingsCards: View {
             qualityPicker(label: "Wi-Fi再生の音質", selection: $qualityWifi)
             qualityPicker(label: "モバイル回線の音質", selection: $qualityCellular)
             qualityPicker(label: "ダウンロードの音質", selection: $qualityDownload)
-            Text("節約は最も低いAAC、標準/高音質は最も高いAAC。高音質ではQobuzロスレスも探すよ（節約・データセーバー時は探さない）。")
+            Text("節約は最も低いAAC、標準/高音質は最も高いAACだよ。")
                 .font(.system(size: 12)).foregroundStyle(Theme.sub)
         }
     }

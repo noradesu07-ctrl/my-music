@@ -18,6 +18,12 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var streamQualityLabel: String = ""   // 例: Opus 約150kbps
     @Published var repeatMode = 0   // 0 off, 1 all, 2 one
     @Published var timingLog: String = ""   // タップ→音までの内訳（設定画面に表示）
+    @Published var diagnosticLog: String = ""   // 最後に止まった/復旧した理由（設定画面に表示）
+    func noteDiagnostic(_ message: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        diagnosticLog = "\(f.string(from: Date())) \(message)"
+    }
     @Published var currentGainDB: Double = 0   // 現在の曲への音量ゲイン（設定画面表示用）
     private var tapAt = Date()
     private var timingParts: [String] = []
@@ -55,8 +61,18 @@ final class PlayerManager: NSObject, ObservableObject {
     /// ユーザーが再生したい状態。isPlaying表示はプレイヤー実状態から同期する
     private var wantsPlay = false
     private var statusObservation: NSKeyValueObservation?
-    private var watchdogTask: Task<Void, Never>?
-    private var streamRetryCount = 0
+    // 音声割り込み（電話/Siri/他アプリ）と出力先変更の監視
+    private var audioSessionObservers: [NSObjectProtocol] = []
+    private var wasPlayingBeforeInterruption = false
+    private var isInterrupted = false
+    // ストール（再生中なのに位置が進まない）検知・復旧
+    private var stallLastPosition: Double = 0
+    private var stallLastAdvanceAt = Date()
+    private var stallRecoveryStage = 0
+    private var stallRecoveryInFlight = false
+    private var stallPosition: Double = 0
+    // 開始直後の裏処理（歌詞/ジャケット/次曲先読み）を遅らせるタスク
+    private var deferredWorkTask: Task<Void, Never>?
     // クロスフェード（2系統プレイヤー）
     private var fadeOutPlayer: AVPlayer? = nil
     private var fadeOutAudioPlayer: AVAudioPlayer? = nil
@@ -82,6 +98,92 @@ final class PlayerManager: NSObject, ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemoteCommands()
+        setupAudioSessionObservers()
+    }
+
+    // MARK: - 音声割り込み・出力先変更
+    /// 電話/Siri/他アプリの割り込みが終わったら、割り込み前に再生中だった
+    /// 場合は自動で再開する。イヤホンが抜けたら一時停止する（標準動作）。
+    private func setupAudioSessionObservers() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        audioSessionObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session, queue: .main) { [weak self] note in
+            Task { @MainActor in self?.handleInterruption(note) }
+        })
+        audioSessionObservers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session, queue: .main) { [weak self] note in
+            Task { @MainActor in self?.handleRouteChange(note) }
+        })
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = wantsPlay
+            isInterrupted = true
+            noteDiagnostic("割り込み開始（電話/Siri/他アプリ）\(wantsPlay ? "・再生中だった" : "")")
+            syncPlaybackState()
+        case .ended:
+            isInterrupted = false
+            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+                .contains(.shouldResume)
+            if wasPlayingBeforeInterruption {
+                // shouldResumeの有無にかかわらず、割り込み前に再生中だったら戻す
+                wantsPlay = true
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                if let streamPlayer {
+                    streamPlayer.playImmediately(atRate: 1.0)
+                } else if let player {
+                    player.play()
+                }
+                // 抽出中（プレイヤー未生成）ならwantsPlayだけ戻し、生成時に開始する
+                resetStallTracking(position: currentTime)
+                noteDiagnostic("割り込み終了→自動再開\(shouldResume ? "" : "（shouldResumeなし）")")
+            } else {
+                noteDiagnostic("割り込み終了（再生していなかったので再開なし）")
+            }
+            wasPlayingBeforeInterruption = false
+            syncPlaybackState()
+            updateNowPlayingInfo()
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+              reason == .oldDeviceUnavailable else { return }
+        // イヤホン/Bluetoothが外れたらスピーカーで鳴り続けないよう一時停止
+        guard wantsPlay else { return }
+        wantsPlay = false
+        wasPlayingBeforeInterruption = false
+        streamPlayer?.pause()
+        player?.pause()
+        noteDiagnostic("出力先が外れた（イヤホン等）→一時停止")
+        syncPlaybackState()
+        updateNowPlayingInfo()
+    }
+
+    private func resetStallTracking(position: Double) {
+        stallLastPosition = position
+        stallLastAdvanceAt = Date()
+    }
+
+    private func failPlayback(_ message: String) {
+        streamError = message
+        isBuffering = false
+        isPlaying = false
+        wantsPlay = false
+        noteDiagnostic("再生エラー：\(message)")
+        updateNowPlayingInfo()
     }
 
     func play(_ track: Track, in list: [Track]) {
@@ -386,7 +488,8 @@ final class PlayerManager: NSObject, ObservableObject {
         if track.isStreaming { return true }
         guard track.fileName != nil, localFileURL(for: track) == nil else { return false }
         return track.streamVideoID != nil || track.streamURLString != nil
-            || track.qobuzTrackID != nil || track.spotifyURI != nil
+            || track.spotifyURI != nil || track.qobuzTrackID != nil
+        // qobuzTrackIDのみの旧曲は再生時にYTMで探して紐付ける（互換）
     }
 
     private func start(_ track: Track) {
@@ -418,8 +521,9 @@ final class PlayerManager: NSObject, ObservableObject {
         let effectivelyStreaming = isEffectivelyStreaming(track)
         knownDuration = effectivelyStreaming ? track.duration : 0
         endedHandledFor = nil
-        streamRetryCount = 0
-        watchdogTask?.cancel(); watchdogTask = nil
+        stallRecoveryStage = 0
+        stallRecoveryInFlight = false
+        resetStallTracking(position: 0)
         player?.stop()
         player = nil
         stopStream()
@@ -441,8 +545,7 @@ final class PlayerManager: NSObject, ObservableObject {
             let ext = url.pathExtension.lowercased()
             if ["mp3", "m4a", "aac", "wav", "flac", "alac", "mp4", "caf", "aiff", "aif"].contains(ext) {
                 isPlaying = true
-                playStreamItem(url: url, forwardBuffer: 1,
-                               loudnessLUFS: track.loudnessLUFS)
+                playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)
                 syncPlaybackState()
             } else {
                 streamPlayer = nil   // toggle/seek/tickが旧ストリーム側を見ないように
@@ -464,32 +567,45 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         startTimer()
-        // 次曲のストリームを先読みして曲送りを即時に（データセーバー時はしない）
-        // ダウンロード済みの次曲はローカル再生になるので先読みしない
-        if !AppSettings.dataSaver,
-           let i = queue.firstIndex(of: track), i + 1 < queue.count {
-            let next = queue[i + 1]
-            if isEffectivelyStreaming(next), let nextID = next.streamVideoID {
-                YouTubeService.prefetch(videoID: nextID)
-            }
-            if isEffectivelyStreaming(next) && next.qobuzTrackID != nil {
-                QobuzService.shared.prefetch(title: next.title, artist: next.artist,
-                                             album: next.album, duration: next.duration,
-                                             qobuzID: next.qobuzTrackID)
-            }
-        }
+        // 裏処理（歌詞/ジャケット/次曲先読み/Autoplay先読み）は再生が
+        // 安定してから。今の曲の通信と競合させない
+        scheduleDeferredWork(for: track, streaming: effectivelyStreaming)
         if !effectivelyStreaming { onPlay?(track) }
-        maybePrefetchAutoplay(for: track)
         updateNowPlayingInfo()
+    }
+
+    /// 開始直後の裏処理を遅らせる。曲が切り替わったら捨てる。
+    private func scheduleDeferredWork(for track: Track, streaming: Bool) {
+        deferredWorkTask?.cancel()
+        guard !AppSettings.offlineMode else { return }
+        let delay: Double = track.duration > 40 ? 15
+            : max(5, min(15, track.duration / 3))
+        deferredWorkTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.current?.id == track.id else { return }
+            if streaming { await self.enrichStreamingTrack(track) }
+            guard self.current?.id == track.id else { return }
+            // 次曲のストリームを先読みして曲送りを即時に（データセーバー時はしない）
+            if !AppSettings.dataSaver,
+               let i = self.queue.firstIndex(where: { $0.id == track.id }),
+               i + 1 < self.queue.count {
+                let next = self.queue[i + 1]
+                if self.isEffectivelyStreaming(next), let nextID = next.streamVideoID {
+                    YouTubeService.prefetch(videoID: nextID)
+                }
+            }
+            self.maybePrefetchAutoplay(for: track)
+        }
     }
 
     /// YouTube Music / 試聴URLのストリーミング再生（AVPlayer、バックグラウンド対応）
     /// 最高音質（Opus含む）を試し、AVPlayerが再生できない場合はAACへ自動切替する。
     private func startStream(_ originalTrack: Track) async {
         var track = originalTrack
-        // Spotify取り込みで音源未解決の曲は、再生時にYTMで探して紐付ける
-        if track.streamVideoID == nil, track.qobuzTrackID == nil,
-           track.streamURLString == nil, track.spotifyURI != nil {
+        // 音源未解決の曲（Spotify取り込み・旧バージョンの曲）は再生時にYTMで探して紐付ける
+        if track.streamVideoID == nil,
+           track.streamURLString == nil,
+           track.spotifyURI != nil || track.qobuzTrackID != nil {
             if let songs = try? await YouTubeMusicService.searchSongs(
                 query: "\(track.title) \(track.artist)"),
                let song = UnifiedSearch.bestMatch(
@@ -502,144 +618,119 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         do {
-            // Qobuzロスレスを並行で探す。見つかればFLAC、駄目ならYTM（待ちは最大3秒）
-            let skipQobuz = AppSettings.effectiveStreamingQuality == 0
-            let qobuzTask = Task { @MainActor in
-                if skipQobuz { return nil as QobuzService.StreamInfo? }
-                return await QobuzService.shared.resolveForPlayback(
-                    title: track.title, artist: track.artist, album: track.album,
-                    duration: track.duration, qobuzID: track.qobuzTrackID)
-            }
             let primary: YouTubeService.StreamChoice?
-            let fallback: YouTubeService.StreamChoice?
             let directURL: URL?
             if let videoID = track.streamVideoID {
                 let choices = try await YouTubeService.playbackChoices(videoID: videoID)
                 primary = choices.primary
-                fallback = choices.fallback
                 directURL = nil
             } else if let string = track.streamURLString, let direct = URL(string: string) {
                 primary = nil
-                fallback = nil
                 directURL = direct
-            } else if track.qobuzTrackID != nil {
-                primary = nil
-                fallback = nil
-                directURL = nil
             } else {
                 throw NSError(domain: "MyMusic", code: 4,
                               userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
             markTiming(primary != nil ? "YTM抽出" : "抽出")
-            // レース方式：Qobuzがタップから1.2秒以内に用意できればFLAC優先。
-            // 間に合わなければYTMで即鳴らし、後からFLACが来たら位置を保って
-            // 切り替える。以前はYTM抽出の「後」に最大3秒待っていたのが主犯。
-            let qobuzOnly = track.qobuzTrackID != nil && track.streamVideoID == nil && directURL == nil
-            let remaining = qobuzOnly ? 20 : max(0.05, 0.7 - Date().timeIntervalSince(tapAt))
-            let qobuz = await Self.withTimeout(seconds: remaining) { await qobuzTask.value }
-            guard !Task.isCancelled, current?.id == track.id else { return }
-            if qobuz != nil { markTiming("Qobuz解決") }
-            var playedQobuz = false
-            // Qobuzで鳴らす場合も、同じ曲のYTMラウドネスがあれば音量統一に使う
-            let loudness = primary?.loudnessLUFS ?? track.loudnessLUFS
-            if let qobuz {
-                playedQobuz = true
-                streamQualityLabel = qobuz.label
-                playStreamItem(url: qobuz.url, userAgent: nil, forwardBuffer: 1,
-                               loudnessLUFS: loudness)
-            } else if let url = primary?.url ?? directURL {
-                streamQualityLabel = primary?.label ?? ""
-                playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1,
-                               loudnessLUFS: loudness)
-                // FLACアップグレード（開始を遅らせない）
-                Task { @MainActor [weak self] in
-                    guard let q = await qobuzTask.value, let self,
-                          self.current?.id == track.id, self.wantsPlay,
-                          Date().timeIntervalSince(self.tapAt) < 10 else { return }
-                    let pos = self.streamPlayer?.currentTime().seconds ?? 0
-                    guard pos.isFinite, pos < 10 else { return }
-                    self.markTiming("FLAC切替")
-                    self.streamQualityLabel = q.label
-                    let item = self.playStreamItem(url: q.url, userAgent: nil, forwardBuffer: 1,
-                                                   loudnessLUFS: loudness)
-                    if pos > 0.3 {
-                        await self.streamPlayer?.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
-                    }
-                    _ = item
-                    self.startWatchdog(track: track, primary: primary, directURL: directURL,
-                                       playedQobuz: true)
-                    self.updateNowPlayingInfo()
-                }
-            } else {
+            guard let url = primary?.url ?? directURL else {
                 throw NSError(domain: "MyMusic", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: "Qobuzで再生できませんでした：\(QobuzService.shared.lastError.isEmpty ? "応答なし/タイムアウト" : QobuzService.shared.lastError)"])
+                              userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
+            streamQualityLabel = primary?.label ?? ""
+            playStreamItem(url: url, userAgent: primary?.userAgent,
+                           loudnessLUFS: primary?.loudnessLUFS ?? track.loudnessLUFS)
             if track.streamVideoID != nil { onPlay?(track) }
-            startWatchdog(track: track, primary: primary, directURL: directURL,
-                          playedQobuz: playedQobuz)
             syncPlaybackState()
             updateNowPlayingInfo()
-            Task { await enrichStreamingTrack(track) }
         } catch {
             guard current?.id == track.id else { return }
-            isBuffering = false
-            isPlaying = false
-            wantsPlay = false
-            streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
+            failPlayback("ストリーミング再生に失敗しました：\(error.localizedDescription)")
         }
     }
 
-
-    /// 0:00のまま止まる事故対策：2.5秒進まなければ別経路で再試行する。
-    /// Qobuzで止まればYTM AACへ、YTMで止まればキャッシュを捨てて
-    /// 新規URLを取り直す。それでも駄目ならエラーを表示する。
-    private func startWatchdog(track: Track, primary: YouTubeService.StreamChoice?,
-                               directURL: URL?, playedQobuz: Bool) {
-        watchdogTask?.cancel()
-        let item = streamPlayer?.currentItem
-        watchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard let self, !Task.isCancelled, self.current?.id == track.id,
-                  self.wantsPlay, self.streamPlayer?.currentItem === item else { return }
-            let t = self.streamPlayer?.currentTime().seconds ?? 0
-            let failed = item?.status == .failed
-            guard failed || !t.isFinite || t < 0.2 else { return }
-            if playedQobuz, let url = primary?.url ?? directURL {
-                self.streamQualityLabel = primary?.label ?? ""
-                self.playStreamItem(url: url, userAgent: primary?.userAgent, forwardBuffer: 1,
-                                    loudnessLUFS: primary?.loudnessLUFS ?? track.loudnessLUFS)
-                self.startWatchdog(track: track, primary: primary, directURL: directURL,
-                                   playedQobuz: false)
-                return
+    // MARK: - ストール検知・復旧
+    /// 再生中なのに位置が約3秒進まない／アイテムがfailedなら復旧する。
+    /// 段階: 1)そのまま再開試行 2)新しいURLを取り直して同じ位置から
+    /// 3)エラー表示。曲ごとに上限があり無限ループしない。
+    /// 開始直後（0:00のまま）も同じ仕組みで拾う。
+    private func checkStall(position t: Double) {
+        guard wantsPlay, !isInterrupted, let current,
+              isEffectivelyStreaming(current),
+              streamPlayer?.currentItem != nil else { return }
+        if t > stallLastPosition + 0.15 {
+            stallLastPosition = t
+            stallLastAdvanceAt = Date()
+            if stallRecoveryStage > 0, t > stallPosition + 10 {
+                stallRecoveryStage = 0   // 十分進んだら復旧カウントを戻す
             }
-            if self.streamRetryCount < 1, let videoID = track.streamVideoID {
-                self.streamRetryCount += 1
-                do {
-                    let fresh = try await YouTubeService.freshPlaybackChoices(videoID: videoID)
-                    guard self.current?.id == track.id, self.wantsPlay else { return }
-                    self.streamQualityLabel = fresh.primary.label
-                    self.playStreamItem(url: fresh.primary.url,
-                                        userAgent: fresh.primary.userAgent, forwardBuffer: 1,
-                                        loudnessLUFS: fresh.primary.loudnessLUFS ?? track.loudnessLUFS)
-                    self.startWatchdog(track: track, primary: fresh.primary,
-                                       directURL: nil, playedQobuz: false)
-                    return
-                } catch {
-                    self.streamError = "ストリーミング再生に失敗しました：\(error.localizedDescription)"
-                }
-            } else {
-                let detail = item?.error?.localizedDescription ?? "再生が開始しませんでした"
-                self.streamError = "ストリーミング再生に失敗しました：\(detail)"
-            }
-            self.isBuffering = false
-            self.isPlaying = false
-            self.wantsPlay = false
+            return
         }
+        if t < stallLastPosition - 1 {
+            resetStallTracking(position: t)   // シーク等で位置が戻った
+            return
+        }
+        guard !stallRecoveryInFlight else { return }
+        if duration > 0, t >= duration - 2 { return }   // 終わり際は終了処理に任せる
+        let itemFailed = streamPlayer?.currentItem?.status == .failed
+        let stalledFor = Date().timeIntervalSince(stallLastAdvanceAt)
+        guard itemFailed || stalledFor >= 3 else { return }
+        recoverFromStall(position: t, itemFailed: itemFailed)
+    }
+
+    private func recoverFromStall(position: Double, itemFailed: Bool) {
+        guard let track = current else { return }
+        stallRecoveryStage += 1
+        stallPosition = position
+        isBuffering = true
+        if stallRecoveryStage == 1 && !itemFailed {
+            noteDiagnostic("ストール検知（\(Int(position))秒付近）→再開試行")
+            try? AVAudioSession.sharedInstance().setActive(true)
+            streamPlayer?.playImmediately(atRate: 1.0)
+            resetStallTracking(position: position)
+            return
+        }
+        if stallRecoveryStage <= 2 {
+            noteDiagnostic("ストール復旧：新しいURLで\(Int(position))秒から再開")
+            stallRecoveryInFlight = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.stallRecoveryInFlight = false }
+                do {
+                    if let videoID = track.streamVideoID {
+                        let fresh = try await YouTubeService.freshPlaybackChoices(videoID: videoID)
+                        guard self.current?.id == track.id, self.wantsPlay else { return }
+                        self.streamQualityLabel = fresh.primary.label
+                        self.playStreamItem(
+                            url: fresh.primary.url,
+                            userAgent: fresh.primary.userAgent,
+                            loudnessLUFS: fresh.primary.loudnessLUFS ?? track.loudnessLUFS)
+                    } else if let string = track.streamURLString,
+                              let url = URL(string: string) {
+                        self.playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)
+                    } else {
+                        throw NSError(domain: "MyMusic", code: 6,
+                                      userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
+                    }
+                    if position > 0.3 {
+                        await self.streamPlayer?.seek(
+                            to: CMTime(seconds: position, preferredTimescale: 600))
+                    }
+                    self.resetStallTracking(position: position)
+                    self.syncPlaybackState()
+                    self.updateNowPlayingInfo()
+                } catch {
+                    guard self.current?.id == track.id else { return }
+                    self.failPlayback("ストリーミング再生に失敗しました：\(error.localizedDescription)")
+                }
+            }
+            return
+        }
+        failPlayback("再生が止まって復旧できませんでした（通信環境を確認してね）")
     }
 
     @discardableResult
-    private func playStreamItem(url: URL, userAgent: String? = nil, forwardBuffer: Double = 3,
+    private func playStreamItem(url: URL, userAgent: String? = nil, forwardBuffer: Double = 15,
                                 loudnessLUFS: Double? = nil) -> AVPlayerItem {
         if let streamEndObserver {
             NotificationCenter.default.removeObserver(streamEndObserver)
@@ -660,14 +751,19 @@ final class PlayerManager: NSObject, ObservableObject {
         volumeState = state
         refreshVolumeGain()
         Task { await VolumeBoostTap.attach(to: item, asset: asset, state: state) }
-        // 小さい先読みで即再生（大きいバッファ待ちを作らない）
+        // 先読みは15秒分確保する（回線の一瞬の落ち込みで止まらないように）。
+        // 開始はplayImmediatelyで即鳴らすので、バッファ待ちで開始は遅くならない
         item.preferredForwardBufferDuration = forwardBuffer
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         // AVPlayerを使い回す（毎回新規生成の初期化コストを避ける）
         let avPlayer = streamPlayer ?? AVPlayer()
         avPlayer.volume = crossfadeInVolume
         avPlayer.replaceCurrentItem(with: item)
-        avPlayer.automaticallyWaitsToMinimizeStalling = false
+        // ストールしたら十分バッファしてから自動再開させる（細切れ再生防止）。
+        // 初回開始はplayImmediatelyが優先されるので開始速度は落とさない
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        stallLastPosition = -1
+        stallLastAdvanceAt = Date()
         streamPlayer = avPlayer
         // 実状態の変化を即UIへ（ボタン表示の正はプレイヤー側）
         statusObservation = avPlayer.observe(\.timeControlStatus,
@@ -689,6 +785,12 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 再生中またはバッファ待ち（＝止める操作ができる状態）はpauseアイコン、
     /// 実際に止まっていればplayアイコンになる。
     private func syncPlaybackState() {
+        if isInterrupted && wantsPlay {
+            // 割り込み中は「再生したい状態」のまま表示し、終了時に自動再開する
+            isPlaying = true
+            isBuffering = true
+            return
+        }
         if let streamPlayer {
             switch streamPlayer.timeControlStatus {
             case .playing:
@@ -703,21 +805,6 @@ final class PlayerManager: NSObject, ObservableObject {
         } else if let player {
             isPlaying = player.isPlaying
             isBuffering = false
-        }
-    }
-
-    /// 制限時間内に終わらなければnil（裏のタスクは走り続けるが結果は捨てる）
-    private static func withTimeout<T: Sendable>(seconds: Double,
-                                                  _ work: @escaping @Sendable () async -> T?) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await work() }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 
@@ -770,7 +857,6 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func stopStream() {
-        watchdogTask?.cancel(); watchdogTask = nil
         streamTask?.cancel()
         streamTask = nil
         streamPlayer?.pause()
@@ -786,6 +872,11 @@ final class PlayerManager: NSObject, ObservableObject {
 
     func toggle() {
         wantsPlay.toggle()
+        if isInterrupted { wasPlayingBeforeInterruption = wantsPlay }
+        if wantsPlay {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            resetStallTracking(position: currentTime)
+        }
         if !wantsPlay { cancelCrossfade() }
         if let streamPlayer {
             if wantsPlay {
@@ -811,6 +902,7 @@ final class PlayerManager: NSObject, ObservableObject {
         let clamped = duration > 0 ? min(max(time, 0), duration) : max(time, 0)
         currentTime = clamped
         lastTickPosition = clamped
+        resetStallTracking(position: clamped)
         let time = clamped
         if let streamPlayer {
             streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
@@ -915,6 +1007,7 @@ final class PlayerManager: NSObject, ObservableObject {
             // YouTubeのm4aはAVPlayerが曲長を約2倍に申告することがある
             // （366日が10:48表示等）。既知の曲長がある場合はそちらを正とし、
             // 実終了時刻で次曲へ進める（長い無音の間を作らない）。
+            if t.isFinite { checkStall(position: t) }
             let tickTrackID = current?.id
             maybeStartCrossfade(position: t)
             // クロスフェードで曲が切り替わったら、このtickの残りは旧曲の値なので捨てる
@@ -946,6 +1039,7 @@ final class PlayerManager: NSObject, ObservableObject {
         // 終了通知とタイマー判定が重なっても二重に次曲へ進めない
         if let current, endedHandledFor == current.id { return }
         endedHandledFor = current?.id
+        noteDiagnostic("曲終了→次へ")
         finalizeHistory(completed: true)
         if sleepAtTrackEnd {
             fireSleepTimer()
@@ -1029,11 +1123,6 @@ final class PlayerManager: NSObject, ObservableObject {
         gaplessPrefetchedFor = current.id
         if isEffectivelyStreaming(next), let nextID = next.streamVideoID {
             YouTubeService.prefetch(videoID: nextID)
-        }
-        if isEffectivelyStreaming(next), next.qobuzTrackID != nil, !AppSettings.dataSaver {
-            QobuzService.shared.prefetch(title: next.title, artist: next.artist,
-                                         album: next.album, duration: next.duration,
-                                         qobuzID: next.qobuzTrackID)
         }
     }
 

@@ -14,7 +14,6 @@ struct NowPlayingView: View {
     @State private var showEdit = false
     @ObservedObject private var pipeline = ImportPipeline.shared
     @State private var showImportConfirm = false
-    @State private var showSourceChoice = false
     // ジャケット横スワイプ
     @State private var jacketOffset: CGFloat = 0
     @State private var jacketCrossed = false
@@ -96,28 +95,6 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showImportConfirm) {
             ImportConfirmView(pipeline: pipeline)
                 .environmentObject(library)
-        }
-        .confirmationDialog("保存する音源を選んで", isPresented: $showSourceChoice,
-                            titleVisibility: .visible) {
-            if let track = player.current {
-                if track.qobuzTrackID != nil {
-                    Button(QobuzService.shared.inCooldown
-                           ? "Qobuz FLAC（制限中・少し待ってね）"
-                           : "Qobuz FLAC（ロスレス）") {
-                        Task { await pipeline.startStreaming(track, source: .qobuz) }
-                    }
-                }
-                if track.streamVideoID != nil {
-                    Button("YouTube Music") {
-                        Task { await pipeline.startStreaming(track, source: .youtubeMusic) }
-                    }
-                }
-            }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            if let track = player.current {
-                Text(sourceAvailabilityText(track))
-            }
         }
         .onChange(of: pipeline.confirmToken) { _, _ in
             if pipeline.pendingTrack != nil { showImportConfirm = true }
@@ -402,7 +379,7 @@ struct NowPlayingView: View {
                     Text("読み込み中…").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
                 }
             }
-            if track.qobuzTrackID != nil || track.streamVideoID != nil {
+            if track.streamVideoID != nil {
                 Button {
                     importStreaming(track)
                 } label: {
@@ -427,19 +404,9 @@ struct NowPlayingView: View {
         }
     }
 
-    /// 追加時は必ず音源を選ばせる（両方あれば選択、片方だけなら
-    /// 無い方をメッセージで明示してある方だけ選べる）
+    /// ライブラリ追加（YouTube Musicから保存）
     private func importStreaming(_ track: Track) {
-        showSourceChoice = true
-    }
-
-    private func sourceAvailabilityText(_ track: Track) -> String {
-        let qobuz = track.qobuzTrackID != nil
-            ? (QobuzService.shared.inCooldown ? "Qobuz：制限中" : "Qobuz：あり")
-            : "Qobuz：この曲にはありません"
-        let ytm = track.streamVideoID != nil
-            ? "YouTube Music：あり" : "YouTube Music：この曲にはありません"
-        return "\(qobuz) / \(ytm)"
+        Task { await pipeline.startStreaming(track) }
     }
 
     private func titleRow(_ track: Track) -> some View {

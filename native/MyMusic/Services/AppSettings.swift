@@ -40,7 +40,7 @@ enum AppSettings {
         get { bool("lyricsTranslationEnabled", default: false) }
         set { setBool("lyricsTranslationEnabled", newValue) }
     }
-    /// データセーバー：関連曲取得・先読み・Qobuzを止め、低音質で再生
+    /// データセーバー：関連曲取得・先読みを止め、低音質で再生
     static var dataSaver: Bool {
         get { bool("dataSaverEnabled", default: false) }
         set { setBool("dataSaverEnabled", newValue) }

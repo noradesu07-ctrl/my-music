@@ -207,7 +207,7 @@ struct SearchView: View {
         }
     }
 
-    /// YouTube Music＋Qobuz統合検索（同じ曲は1件、ヒット順）
+    /// 統合検索（同じ曲は1件、ヒット順）
     @ViewBuilder
     private var onlineSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -283,9 +283,8 @@ struct SearchView: View {
                             Text(badge)
                                 .font(.system(size: 10, weight: .bold))
                                 .padding(.horizontal, 6).frame(height: 18)
-                                .background(badge == "FLAC" ? Theme.green.opacity(0.2)
-                                            : Color.white.opacity(0.1))
-                                .foregroundStyle(badge == "FLAC" ? Theme.green : Theme.sub)
+                                .background(Color.white.opacity(0.1))
+                                .foregroundStyle(Theme.sub)
                                 .clipShape(Capsule())
                         }
                         Text(result.track.durationText)
@@ -311,24 +310,9 @@ struct SearchView: View {
                     Button { Haptics.selection(); player.addToQueue(result.track) } label: {
                         Label("キューに追加", systemImage: "text.append")
                     }
-                    // 音源選択制：ある方だけ選べる。無い方は明示する
-                    if result.track.qobuzTrackID != nil {
-                        Button {
-                            Task { await pipeline.startStreaming(result.track, source: .qobuz) }
-                        } label: {
-                            Label(QobuzService.shared.inCooldown
-                                  ? "Qobuz FLACで保存（制限中）"
-                                  : "Qobuz FLACで保存",
-                                  systemImage: "arrow.down.circle")
-                        }
-                    } else {
-                        Button {} label: {
-                            Label("Qobuz：この曲にはありません", systemImage: "xmark.circle")
-                        }.disabled(true)
-                    }
                     if result.track.streamVideoID != nil {
                         Button {
-                            Task { await pipeline.startStreaming(result.track, source: .youtubeMusic) }
+                            Task { await pipeline.startStreaming(result.track) }
                         } label: {
                             Label("YouTube Musicで保存", systemImage: "arrow.down.circle")
                         }
@@ -385,19 +369,18 @@ struct SearchView: View {
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         guard network.isOnline else { searchingOnline = false; return }
         onlineError = nil
-        // Spotify検索を主軸に、Apple(iTunes JP)/YTM/Qobuzは並行取得して
+        // Spotify検索を主軸に、Apple(iTunes JP)/YTMは並行取得して
         // 音源とタグ候補を紐付ける。Spotify失敗時はApple主軸へ自動フォールバック
         async let songsTask = YouTubeMusicService.searchSongs(query: q)
         async let appleTask = MetadataService.search(title: q, artist: "")
         async let spotifyTask = SpotifySearchService.search(query: q)
-        async let qobuzTask = fetchQobuz(query: q)
         let apple = (try? await appleTask) ?? []
         let spotify = await spotifyTask
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         let artists = Set(library.tracks.map(\.artist))
-        // 主軸が返った時点でまず表示（YTM/Qobuz待ちで空にしない）
+        // 主軸が返った時点でまず表示（YTM待ちで空にしない）
         if !spotify.isEmpty || !apple.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: [], qobuz: [],
+            unified = UnifiedSearch.merge(query: q, ytm: [],
                                           itunes: apple, spotify: spotify,
                                           libraryArtists: artists)
             searchedQuery = q
@@ -413,18 +396,10 @@ struct SearchView: View {
         }
         guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
         if !spotify.isEmpty || !apple.isEmpty || !songs.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: [],
+            unified = UnifiedSearch.merge(query: q, ytm: songs,
                                           itunes: apple, spotify: spotify,
                                           libraryArtists: artists)
             searchedQuery = q
-            prefetchTop(unified)
-        }
-        var qobuz = await qobuzTask
-        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
-        if !qobuz.isEmpty {
-            unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
-                                          itunes: apple, spotify: spotify,
-                                          libraryArtists: artists)
             prefetchTop(unified)
         }
         previewCandidates = apple.filter { $0.previewURL != nil }
@@ -437,13 +412,11 @@ struct SearchView: View {
             ? apple.map { ($0.title, $0.artist, $0.duration) }
             : spotify.map { ($0.title, $0.artist, $0.duration) }
         let extra = await UnifiedSearch.enrichMissing(
-            primary: primary, ytm: songs, qobuz: qobuz,
-            qobuzActive: QobuzService.shared.isActive)
+            primary: primary, ytm: songs)
         guard q == query.trimmingCharacters(in: .whitespaces),
-              !extra.ytm.isEmpty || !extra.qobuz.isEmpty else { return }
-        songs += extra.ytm.filter { e in !songs.contains { $0.videoID == e.videoID } }
-        qobuz += extra.qobuz.filter { e in !qobuz.contains { $0.id == e.id } }
-        unified = UnifiedSearch.merge(query: q, ytm: songs, qobuz: qobuz,
+              !extra.isEmpty else { return }
+        songs += extra.filter { e in !songs.contains { $0.videoID == e.videoID } }
+        unified = UnifiedSearch.merge(query: q, ytm: songs,
                                       itunes: apple, spotify: spotify,
                                       libraryArtists: artists)
         searchCache[q] = unified
@@ -452,26 +425,12 @@ struct SearchView: View {
 
     /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
-        // 先読みしすぎるとタップした曲と通信を取り合う＋Qobuzの
-        // ダウンロード枠を食って429になる。上位1曲だけ、
-        // QobuzはFLACバッジ付き（実在確定）の曲だけ。
+        // 先読みしすぎるとタップした曲と通信を取り合うので上位1曲だけ
         for result in results.prefix(1) {
-            let t = result.track
-            if let videoID = t.streamVideoID {
+            if let videoID = result.track.streamVideoID {
                 YouTubeService.prefetch(videoID: videoID)
             }
-            if result.badges.contains("FLAC") {
-                QobuzService.shared.prefetch(title: t.title, artist: t.artist,
-                                             album: t.album, duration: t.duration,
-                                             qobuzID: t.qobuzTrackID)
-            }
         }
-    }
-
-    @MainActor
-    private func fetchQobuz(query: String) async -> [QobuzService.QTrack] {
-        guard QobuzService.shared.isActive else { return [] }
-        return (try? await QobuzService.shared.search(query: query, limit: 20)) ?? []
     }
 
     /// 一覧用に小さいジャケットURLへ（1080px/600pxを48pt表示に使わない）
@@ -1952,13 +1911,17 @@ struct SettingsView: View {
                 Phase3SettingsCards()
                 compressionCard
                 volumeCard
-                QobuzSettingsCard()
                 SpotifySettingsCard()
                 backupCard
                 VStack(alignment: .leading, spacing: 6) {
                     Text("再生開始の計測")
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                     Text(player.timingLog.isEmpty ? "まだ計測なし（曲を再生すると出る）" : player.timingLog)
+                        .font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    Text("再生診断")
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.top, 8)
+                    Text(player.diagnosticLog.isEmpty ? "まだ記録なし" : player.diagnosticLog)
                         .font(.system(size: 13)).foregroundStyle(Theme.sub)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

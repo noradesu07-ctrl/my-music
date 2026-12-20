@@ -24,7 +24,7 @@ struct Track: Identifiable, Codable, Hashable {
     var streamVideoID: String? = nil     // YouTube Musicストリーミング用（ライブラリ未登録）
     var streamURLString: String? = nil   // iTunes試聴等の直接URL
     var artworkURLString: String? = nil  // オンラインジャケットURL
-    var qobuzTrackID: String? = nil      // Qobuzロスレス用
+    var qobuzTrackID: String? = nil      // 旧バージョン互換用（保存データのデコード専用、新規利用なし）
     var itunesTrackID: Int? = nil        // iTunes JP検索候補（タグ持ち回し用）
     var loudnessLUFS: Double? = nil      // 曲のラウドネス（音量統一用、YTM取り込み時に保存）
     var spotifyURI: String? = nil        // Spotifyプレイリスト取り込み元の曲URI（重複判定・再生時音源解決用）
@@ -34,10 +34,9 @@ struct Track: Identifiable, Codable, Hashable {
     var isStreaming: Bool {
         fileName == nil
             && (streamVideoID != nil || streamURLString != nil
-                || qobuzTrackID != nil || spotifyURI != nil)
+                || spotifyURI != nil)
     }
     var sourceLabel: String {
-        if qobuzTrackID != nil { return "Qobuzロスレス" }
         if streamVideoID != nil { return "YouTube Music" }
         if streamURLString != nil { return "iTunes試聴（30秒）" }
         if spotifyURI != nil { return "Spotifyから取り込み" }

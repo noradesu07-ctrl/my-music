@@ -12,7 +12,7 @@ struct PlaylistExport: Codable {
         var streamVideoID: String? = nil
         var streamURLString: String? = nil
         var artworkURLString: String? = nil
-        var qobuzTrackID: String? = nil
+        var qobuzTrackID: String? = nil   // 旧書き出しファイル互換用（読み捨て）
     }
     var version: Int = 1
     var name: String
@@ -29,8 +29,7 @@ enum PlaylistShare {
                 title: track.title, artist: track.artist, album: track.album,
                 duration: track.duration, streamVideoID: track.streamVideoID,
                 streamURLString: track.streamURLString,
-                artworkURLString: track.artworkURLString,
-                qobuzTrackID: track.qobuzTrackID)
+                artworkURLString: track.artworkURLString)
         }
         let export = PlaylistExport(name: playlist.name, tracks: items)
         let encoder = JSONEncoder()
@@ -76,7 +75,7 @@ enum PlaylistShare {
                 result.matched += 1
                 continue
             }
-            guard item.streamVideoID != nil || item.qobuzTrackID != nil
+            guard item.streamVideoID != nil
                     || item.streamURLString != nil else {
                 result.skipped += 1
                 continue
@@ -86,7 +85,6 @@ enum PlaylistShare {
             track.streamVideoID = item.streamVideoID
             track.streamURLString = item.streamURLString
             track.artworkURLString = item.artworkURLString
-            track.qobuzTrackID = item.qobuzTrackID
             library.add(track)
             trackIDs.append(track.id)
             result.addedStreaming += 1
