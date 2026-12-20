@@ -71,6 +71,15 @@ final class PlayerManager: NSObject, ObservableObject {
     private var stallRecoveryStage = 0
     private var stallRecoveryInFlight = false
     private var stallPosition: Double = 0
+    // スピナー表示判定用：位置が実際に進んでいるかをtickで見る。
+    // プレイヤー内部が「バッファ待ち」でも音が鳴って位置が進んでいれば
+    // 読み込み中表示は出さない（v0.42でスピナーが消えない不具合の対策）
+    private var displayLastPosition: Double = -1
+    private var lastPositionAdvanceAt = Date.distantPast
+    private var lastWaitingReasonLogged: String? = nil
+    private var positionRecentlyAdvanced: Bool {
+        Date().timeIntervalSince(lastPositionAdvanceAt) < 1.2
+    }
     // 開始直後の裏処理（歌詞/ジャケット/次曲先読み）を遅らせるタスク
     private var deferredWorkTask: Task<Void, Never>?
     // クロスフェード（2系統プレイヤー）
@@ -523,6 +532,9 @@ final class PlayerManager: NSObject, ObservableObject {
         endedHandledFor = nil
         stallRecoveryStage = 0
         stallRecoveryInFlight = false
+        displayLastPosition = -1
+        lastPositionAdvanceAt = .distantPast
+        lastWaitingReasonLogged = nil
         resetStallTracking(position: 0)
         player?.stop()
         player = nil
@@ -759,11 +771,15 @@ final class PlayerManager: NSObject, ObservableObject {
         let avPlayer = streamPlayer ?? AVPlayer()
         avPlayer.volume = crossfadeInVolume
         avPlayer.replaceCurrentItem(with: item)
-        // ストールしたら十分バッファしてから自動再開させる（細切れ再生防止）。
-        // 初回開始はplayImmediatelyが優先されるので開始速度は落とさない
-        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        // バッファ待ちで再開を遅らせる設定は使わない（v0.42でtrueにしたら
+        // 音が鳴っていても「バッファ待ち」評価が長く続き、読み込み中表示が
+        // 消えなくなった）。止まった時の復旧は自前のストール復旧が担う
+        avPlayer.automaticallyWaitsToMinimizeStalling = false
         stallLastPosition = -1
         stallLastAdvanceAt = Date()
+        displayLastPosition = -1
+        lastPositionAdvanceAt = .distantPast
+        lastWaitingReasonLogged = nil
         streamPlayer = avPlayer
         // 実状態の変化を即UIへ（ボタン表示の正はプレイヤー側）
         statusObservation = avPlayer.observe(\.timeControlStatus,
@@ -781,11 +797,47 @@ final class PlayerManager: NSObject, ObservableObject {
         return item
     }
 
+    /// tickで実位置を受け取り、「実際に進んでいるか」を記録する。
+    /// 割り込みフラグが残ったまま位置が進んでいたら（endedが来なかった等）
+    /// ここで解除する。シークの跳びは前進として数えない。
+    private func notePositionForDisplay(_ t: Double) {
+        if displayLastPosition >= 0,
+           t > displayLastPosition + 0.1, t < displayLastPosition + 2 {
+            lastPositionAdvanceAt = Date()
+            if isInterrupted {
+                isInterrupted = false
+                wasPlayingBeforeInterruption = false
+                noteDiagnostic("割り込みフラグ残留を解除（再生が進んでいるため）")
+            }
+        }
+        displayLastPosition = t
+    }
+
+    /// バッファ待ちに入った理由を診断に残す（同じ理由の連続記録はしない）
+    private func logWaitingReasonIfNeeded() {
+        guard let reason = streamPlayer?.reasonForWaitingToPlay else { return }
+        let label: String
+        if reason == .toMinimizeStalls {
+            label = "ストール回避のため待機"
+        } else if reason == .evaluatingBufferingRate {
+            label = "バッファ速度を評価中"
+        } else if reason == .noItemToPlay {
+            label = "再生アイテムなし"
+        } else {
+            label = reason.rawValue
+        }
+        guard lastWaitingReasonLogged != label else { return }
+        lastWaitingReasonLogged = label
+        noteDiagnostic("バッファ待ち：\(label)（\(Int(currentTime))秒付近）")
+    }
+
     /// isPlaying / isBuffering をプレイヤーの実状態から同期する（唯一の正）。
     /// 再生中またはバッファ待ち（＝止める操作ができる状態）はpauseアイコン、
     /// 実際に止まっていればplayアイコンになる。
+    /// ただしスピナー（isBuffering）は実位置ベース：位置が実際に進んでいる
+    /// 間は、内部状態が「バッファ待ち」でも読み込み中表示を出さない。
     private func syncPlaybackState() {
-        if isInterrupted && wantsPlay {
+        if isInterrupted && wantsPlay && !positionRecentlyAdvanced {
             // 割り込み中は「再生したい状態」のまま表示し、終了時に自動再開する
             isPlaying = true
             isBuffering = true
@@ -795,10 +847,14 @@ final class PlayerManager: NSObject, ObservableObject {
             switch streamPlayer.timeControlStatus {
             case .playing:
                 isPlaying = true; isBuffering = false
+                lastWaitingReasonLogged = nil
             case .waitingToPlayAtSpecifiedRate:
-                isPlaying = wantsPlay; isBuffering = wantsPlay
+                isPlaying = wantsPlay
+                isBuffering = wantsPlay && !positionRecentlyAdvanced
+                if isBuffering { logWaitingReasonIfNeeded() }
             case .paused:
                 isPlaying = false; isBuffering = false
+                lastWaitingReasonLogged = nil
             @unknown default:
                 isPlaying = streamPlayer.rate > 0
             }
@@ -902,6 +958,9 @@ final class PlayerManager: NSObject, ObservableObject {
         let clamped = duration > 0 ? min(max(time, 0), duration) : max(time, 0)
         currentTime = clamped
         lastTickPosition = clamped
+        // シーク直後の待ちはスピナー表示してよい。進み始めたらtickで消える
+        displayLastPosition = clamped
+        lastPositionAdvanceAt = .distantPast
         resetStallTracking(position: clamped)
         let time = clamped
         if let streamPlayer {
@@ -998,6 +1057,8 @@ final class PlayerManager: NSObject, ObservableObject {
             let t = streamPlayer.currentTime().seconds
             if t.isFinite {
                 currentTime = t
+                notePositionForDisplay(t)
+                syncPlaybackState()
                 if wantsPlay { accumulateListened(position: t) }
             }
             if !firstSoundRecorded, t.isFinite, t > 0.05, wantsPlay {
@@ -1025,6 +1086,7 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         } else if let player {
             currentTime = player.currentTime
+            notePositionForDisplay(player.currentTime)
             if wantsPlay { accumulateListened(position: player.currentTime) }
             let tickPosition = player.currentTime
             maybeStartCrossfade(position: tickPosition)
