@@ -28,6 +28,7 @@ final class PlayerManager: NSObject, ObservableObject {
     private var tapAt = Date()
     private var timingParts: [String] = []
     private var firstSoundRecorded = false
+    private var lyricsTimingRecorded = false
     private func markTiming(_ label: String) {
         timingParts.append(String(format: "%@ %.2fs", label, Date().timeIntervalSince(tapAt)))
         timingLog = timingParts.joined(separator: " / ")
@@ -80,8 +81,12 @@ final class PlayerManager: NSObject, ObservableObject {
     private var positionRecentlyAdvanced: Bool {
         Date().timeIntervalSince(lastPositionAdvanceAt) < 1.2
     }
-    // 開始直後の裏処理（歌詞/ジャケット/次曲先読み）を遅らせるタスク
-    private var deferredWorkTask: Task<Void, Never>?
+    // 開始直後の裏処理は独立タスクに分ける（歌詞がジャケット待ちや
+    // 次曲先読みに引きずられないように）。曲切替で全てキャンセルする
+    private var lyricsTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+    private var nextPrefetchTask: Task<Void, Never>?
+    private var autoplayPrefetchTask: Task<Void, Never>?
     // クロスフェード（2系統プレイヤー）
     private var fadeOutPlayer: AVPlayer? = nil
     private var fadeOutAudioPlayer: AVAudioPlayer? = nil
@@ -100,7 +105,22 @@ final class PlayerManager: NSObject, ObservableObject {
         currentGainDB = db
         volumeState?.setTargetGainDB(db, enabled: VolumeSettings.enabled)
         volumeState?.setEQ(enabled: EQSettings.enabled, gainsDB: EQSettings.gainsDB)
+        // OFFの間はタップを装着しない。再生中にONへ切り替えたらここで装着する
+        if Self.volumeTapNeeded, !tapAttached,
+           let item = currentStreamItem, let asset = currentStreamAsset,
+           let state = volumeState {
+            tapAttached = true
+            Task { await VolumeBoostTap.attach(to: item, asset: asset, state: state) }
+        }
     }
+
+    /// 音量統一かEQが有効な時だけ音量タップが要る
+    private static var volumeTapNeeded: Bool {
+        VolumeSettings.enabled || (EQSettings.enabled && !EQSettings.isFlat)
+    }
+    private var currentStreamItem: AVPlayerItem?
+    private var currentStreamAsset: AVURLAsset?
+    private var tapAttached = false
 
     override init() {
         super.init()
@@ -524,6 +544,7 @@ final class PlayerManager: NSObject, ObservableObject {
         listenedSeconds = 0
         lastTickPosition = 0
         tapAt = Date(); timingParts = []; firstSoundRecorded = false
+        lyricsTimingRecorded = false
         current = track
         currentTime = 0
         duration = track.duration
@@ -579,33 +600,73 @@ final class PlayerManager: NSObject, ObservableObject {
             }
         }
         startTimer()
-        // 裏処理（歌詞/ジャケット/次曲先読み/Autoplay先読み）は再生が
-        // 安定してから。今の曲の通信と競合させない
+        // 検索の補完作業は止めて、タップした曲の抽出に帯域を空ける
+        UnifiedSearch.cancelEnrichMissing()
+        // 裏処理は独立タスクで短い遅延の後に（歌詞1.2秒/次曲先読み2秒/
+        // ジャケット3秒）。今の曲の開始通信とは競合させない
         scheduleDeferredWork(for: track, streaming: effectivelyStreaming)
         if !effectivelyStreaming { onPlay?(track) }
         updateNowPlayingInfo()
     }
 
-    /// 開始直後の裏処理を遅らせる。曲が切り替わったら捨てる。
+    /// 開始直後の裏処理を独立タスクで少しだけ遅らせて始める。
+    /// 旧方式（全部まとめて15秒遅延＋直列）は歌詞表示と曲送りを
+    /// 遅くしていたため、歌詞1.2秒・次曲先読み2秒・ジャケット3秒に分離。
+    /// 曲が切り替わったら全て捨てる。
     private func scheduleDeferredWork(for track: Track, streaming: Bool) {
-        deferredWorkTask?.cancel()
+        lyricsTask?.cancel(); artworkTask?.cancel()
+        nextPrefetchTask?.cancel(); autoplayPrefetchTask?.cancel()
         guard !AppSettings.offlineMode else { return }
-        let delay: Double = track.duration > 40 ? 15
-            : max(5, min(15, track.duration / 3))
-        deferredWorkTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self, !Task.isCancelled, self.current?.id == track.id else { return }
-            if streaming { await self.enrichStreamingTrack(track) }
-            guard self.current?.id == track.id else { return }
-            // 次曲のストリームを先読みして曲送りを即時に（データセーバー時はしない）
-            if !AppSettings.dataSaver,
-               let i = self.queue.firstIndex(where: { $0.id == track.id }),
-               i + 1 < self.queue.count {
+        let trackID = track.id
+
+        // 歌詞：既に時間付きがあれば取得しない。キャッシュ命中は即表示、
+        // 無ければ音が出てすぐ（1.2秒後）取得を始める
+        if track.lyrics.isEmpty,
+           let cached = LyricsDiskCache.load(
+               key: LyricsDiskCache.key(videoID: track.streamVideoID,
+                                        title: track.title, artist: track.artist)),
+           !cached.isEmpty {
+            applyLyrics(cached, to: track)
+        } else if track.lyrics.isEmpty {
+            lyricsTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self, !Task.isCancelled,
+                      self.current?.id == trackID else { return }
+                await self.fetchAndApplyLyrics(for: track)
+            }
+        }
+        // ジャケット：歌詞表示をブロックしないよう独立。少し後ろ倒し
+        if streaming, track.artworkFileName == nil, track.artworkURLString != nil {
+            artworkTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, !Task.isCancelled,
+                      self.current?.id == trackID else { return }
+                await self.fetchAndApplyArtwork(for: track)
+            }
+        }
+        // 次曲先読み（ストリームURL＋歌詞）：歌詞チェーンの後ろに置かない
+        if !AppSettings.dataSaver {
+            nextPrefetchTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled,
+                      self.current?.id == trackID,
+                      let i = self.queue.firstIndex(where: { $0.id == trackID }),
+                      i + 1 < self.queue.count else { return }
                 let next = self.queue[i + 1]
                 if self.isEffectivelyStreaming(next), let nextID = next.streamVideoID {
-                    YouTubeService.prefetch(videoID: nextID)
+                    YouTubeService.prefetch(videoID: nextID, warm: true,
+                                            priority: .userInitiated)
+                }
+                // 次曲の歌詞も先に取ってキャッシュへ（重いLiriQoは使わない）
+                if next.lyrics.isEmpty {
+                    _ = await self.fetchLyricsFast(for: next, allowLastResort: false)
                 }
             }
+        }
+        autoplayPrefetchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.current?.id == trackID else { return }
             self.maybePrefetchAutoplay(for: track)
         }
     }
@@ -761,8 +822,10 @@ final class PlayerManager: NSObject, ObservableObject {
         currentLoudnessLUFS = loudnessLUFS
         let state = VolumeBoostState()
         volumeState = state
-        refreshVolumeGain()
-        Task { await VolumeBoostTap.attach(to: item, asset: asset, state: state) }
+        currentStreamItem = item
+        currentStreamAsset = asset
+        tapAttached = false
+        refreshVolumeGain()   // 音量統一/EQがONの時だけタップを装着する
         // 先読みは15秒分確保する（回線の一瞬の落ち込みで止まらないように）。
         // 開始はplayImmediatelyで即鳴らすので、バッファ待ちで開始は遅くならない
         item.preferredForwardBufferDuration = forwardBuffer
@@ -864,52 +927,141 @@ final class PlayerManager: NSObject, ObservableObject {
         }
     }
 
-    /// ストリーミング曲のジャケット保存＋歌詞取得（並行。
-    /// 歌詞はYouTube Music公式（時間付き）優先、無ければ既存チェーン）
-    private func enrichStreamingTrack(_ track: Track) async {
-        async let artworkData: Data? = {
-            guard let string = track.artworkURLString, let url = URL(string: string)
-            else { return nil }
-            return await MetadataService.downloadArtwork(url)
-        }()
-        async let ytmLyrics: FetchedLyrics? = {
-            guard let videoID = track.streamVideoID else { return nil }
-            return await YouTubeMusicService.fetchLyrics(videoID: videoID)
-        }()
-        var updated = track
-        if let data = await artworkData, let image = UIImage(data: data) {
-            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Artwork", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let name = track.id.uuidString + ".jpg"
-            if (try? data.write(to: dir.appendingPathComponent(name))) != nil {
-                updated.artworkFileName = name
-                updated.hue = ArtworkColor.extract(image).hue
-            }
-        }
-        if current?.id == track.id { current = updated; updateNowPlayingInfo() }
-        if let ytm = await ytmLyrics, !ytm.isEmpty {
-            guard current?.id == track.id else { return }
-            updated.lyrics = ytm.synced
-            updated.plainLyrics = ytm.plain
-            if let currentArtwork = current?.artworkFileName {
-                updated.artworkFileName = currentArtwork
-            }
-            current = updated
-            queue = queue.map { $0.id == updated.id ? updated : $0 }
-            if !ytm.synced.isEmpty { return }
-            // プレーンのみなら裏で時間付きを探し、見つかれば差し替える
-        }
-        let lyrics = await LyricsService.fetch(title: track.title, artist: track.artist,
-                                               album: track.album, duration: track.duration) { _ in }
-        guard current?.id == track.id, !lyrics.isEmpty else { return }
-        updated.lyrics = lyrics.synced
-        updated.plainLyrics = lyrics.plain
-        if let currentArtwork = current?.artworkFileName {
-            updated.artworkFileName = currentArtwork
-        }
+    /// ジャケット取得（歌詞とは独立。失敗しても再生・歌詞に影響しない）
+    private func fetchAndApplyArtwork(for track: Track) async {
+        guard let string = track.artworkURLString, let url = URL(string: string),
+              let data = await MetadataService.downloadArtwork(url),
+              let image = UIImage(data: data),
+              current?.id == track.id, current?.artworkFileName == nil else { return }
+        guard let name = LibraryStore.shared.saveArtwork(data, for: track.id)
+        else { return }
+        var updated = current ?? track
+        updated.artworkFileName = name
+        updated.hue = ArtworkColor.extract(image).hue
         current = updated
         queue = queue.map { $0.id == updated.id ? updated : $0 }
+        persistToLibrary(updated, artworkOnly: true)
+        updateNowPlayingInfo()
+    }
+
+    /// 歌詞取得→表示へ反映→永続化（ライブラリ曲はTrackへ、他はディスクキャッシュへ）
+    private func fetchAndApplyLyrics(for track: Track) async {
+        let result = await fetchLyricsFast(for: track, allowLastResort: true) { [weak self] partial in
+            // プレーンが先に取れたら先に表示し、時間付きが来たら差し替える
+            Task { @MainActor in self?.applyLyrics(partial, to: track) }
+        }
+        guard let result, !result.isEmpty else { return }
+        applyLyrics(result, to: track)
+    }
+
+    private func applyLyrics(_ lyrics: FetchedLyrics, to track: Track) {
+        guard current?.id == track.id, !lyrics.isEmpty else { return }
+        // 既に時間付きがあるならプレーンで上書きしない
+        if let existing = current, !existing.lyrics.isEmpty, lyrics.synced.isEmpty {
+            return
+        }
+        var updated = current ?? track
+        updated.lyrics = lyrics.synced
+        updated.plainLyrics = lyrics.plain
+        current = updated
+        if !lyricsTimingRecorded {
+            lyricsTimingRecorded = true
+            markTiming("歌詞表示")
+        }
+        queue = queue.map { $0.id == updated.id ? updated : $0 }
+        persistToLibrary(updated, artworkOnly: false)
+    }
+
+    /// ライブラリに同じ曲（id一致、無ければstreamVideoID一致）があれば
+    /// 歌詞/ジャケットを保存して、次回は取得なしで表示できるようにする
+    private func persistToLibrary(_ track: Track, artworkOnly: Bool) {
+        let store = LibraryStore.shared
+        let match = store.tracks.first(where: { $0.id == track.id })
+            ?? track.streamVideoID.flatMap { vid in
+                store.tracks.first(where: { $0.streamVideoID == vid })
+            }
+        guard var saved = match else { return }
+        var changed = false
+        if artworkOnly {
+            if saved.artworkFileName == nil, let name = track.artworkFileName {
+                saved.artworkFileName = name
+                saved.hue = track.hue
+                changed = true
+            }
+        } else if saved.lyrics.isEmpty, !track.lyrics.isEmpty {
+            saved.lyrics = track.lyrics
+            saved.plainLyrics = track.plainLyrics
+            changed = true
+        } else if saved.lyrics.isEmpty, saved.plainLyrics.isEmpty,
+                  !track.plainLyrics.isEmpty {
+            saved.plainLyrics = track.plainLyrics
+            changed = true
+        }
+        if changed { store.update(saved) }
+    }
+
+    /// 歌詞の高速取得：ディスクキャッシュ→YTM公式とLRCLIBの並行レース
+    /// （時間付きが取れたら即採用、プレーンは先行表示）→
+    /// 最後の砦としてLiriQo（allowLastResort時のみ）。
+    /// 結果はディスクキャッシュへ保存する（空記録は1日だけ）。
+    private func fetchLyricsFast(for track: Track, allowLastResort: Bool,
+                                 onPartial: ((FetchedLyrics) -> Void)? = nil)
+        async -> FetchedLyrics? {
+        let key = LyricsDiskCache.key(videoID: track.streamVideoID,
+                                      title: track.title, artist: track.artist)
+        if let cached = LyricsDiskCache.load(key: key) {
+            return cached.isEmpty ? nil : cached
+        }
+        var plainFallback: FetchedLyrics? = nil
+        let raced: FetchedLyrics? = await withTaskGroup(
+            of: FetchedLyrics?.self
+        ) { group in
+            if let videoID = track.streamVideoID {
+                group.addTask { await YouTubeMusicService.fetchLyrics(videoID: videoID) }
+            }
+            group.addTask {
+                await LyricsService.fetchLRCLIB(
+                    title: track.title, artist: track.artist,
+                    album: track.album, duration: track.duration)
+            }
+            var plain: FetchedLyrics? = nil
+            for await result in group {
+                guard let result, !result.isEmpty else { continue }
+                if !result.synced.isEmpty {
+                    group.cancelAll()
+                    return result
+                }
+                if plain == nil {
+                    plain = result
+                    onPartial?(result)
+                }
+            }
+            return plain
+        }
+        if let raced, !raced.synced.isEmpty {
+            LyricsDiskCache.store(raced, key: key)
+            return raced
+        }
+        plainFallback = raced
+        if allowLastResort {
+            let stripped = LyricsService.stripTitleVariant(track.title)
+            let liriTitle = stripped != track.title ? stripped : track.title
+            if let liri = await LyricsService.fetchLiriQo(
+                title: liriTitle, artist: track.artist, duration: track.duration),
+               !liri.isEmpty {
+                LyricsDiskCache.store(liri, key: key)
+                return liri
+            }
+        }
+        if let plainFallback {
+            LyricsDiskCache.store(plainFallback, key: key)
+            return plainFallback
+        }
+        // 見つからなかった記録（先読み時は残さない。本取得で再挑戦できるように）
+        if allowLastResort {
+            LyricsDiskCache.store(FetchedLyrics(), key: key)
+        }
+        return nil
     }
 
     private func stopStream() {
@@ -1146,12 +1298,9 @@ final class PlayerManager: NSObject, ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
-        if let name = current.artworkFileName {
-            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Artwork").appendingPathComponent(name)
-            if let image = UIImage(contentsOfFile: url.path) {
-                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            }
+        // ジャケットは縮小デコード済みキャッシュから（原寸デコードを繰り返さない）
+        if let image = LibraryStore.shared.artworkImage(for: current, maxPixel: 512) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         LiveActivityManager.shared.update(

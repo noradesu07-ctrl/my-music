@@ -413,7 +413,8 @@ struct SearchView: View {
             : spotify.map { ($0.title, $0.artist, $0.duration) }
         let extra = await UnifiedSearch.enrichMissing(
             primary: primary, ytm: songs)
-        guard q == query.trimmingCharacters(in: .whitespaces),
+        guard !Task.isCancelled,
+              q == query.trimmingCharacters(in: .whitespaces),
               !extra.isEmpty else { return }
         songs += extra.filter { e in !songs.contains { $0.videoID == e.videoID } }
         unified = UnifiedSearch.merge(query: q, ytm: songs,
@@ -423,12 +424,20 @@ struct SearchView: View {
         prefetchTop(unified)
     }
 
-    /// 上位曲のストリームURLを先読みして、タップ→再生を即時にする
+    /// 上位3曲のストリームURLを間隔を空けて先読みし、タップ→再生を即時にする。
+    /// 先頭だけ先頭データを温め、2曲目以降はURL解決のみ（帯域を食わない）。
+    /// データセーバー/オフライン時はしない。
     private func prefetchTop(_ results: [UnifiedSearch.Result]) {
-        // 先読みしすぎるとタップした曲と通信を取り合うので上位1曲だけ
-        for result in results.prefix(1) {
-            if let videoID = result.track.streamVideoID {
-                YouTubeService.prefetch(videoID: videoID)
+        guard !AppSettings.dataSaver, !AppSettings.offlineMode else { return }
+        let ids = results.prefix(3).compactMap { $0.track.streamVideoID }
+        guard !ids.isEmpty else { return }
+        Task(priority: .utility) {
+            for (index, videoID) in ids.enumerated() {
+                if index > 0 {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    guard !Task.isCancelled else { return }
+                }
+                YouTubeService.prefetch(videoID: videoID, warm: index == 0)
             }
         }
     }

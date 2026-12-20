@@ -24,7 +24,7 @@ enum YouTubeService {
     }
 
     /// 選択した音声ストリーム
-    struct StreamChoice {
+    struct StreamChoice: Codable {
         let url: URL
         let itag: Int
         let label: String        // 例: "Opus 約150kbps" / "AAC 128kbps"
@@ -34,6 +34,26 @@ enum YouTubeService {
         var userAgent: String? = nil
         var contentLength: Int64 = 0
         var loudnessLUFS: Double? = nil   // 曲のラウドネス（音量統一用）
+        /// 途中403の罠が無いと分かっている経路（VISIONOS）のURLか。
+        /// trueならRange検証を待たずに即再生してよい
+        var trusted: Bool = false
+        /// URLの有効期限（googlevideoのexpire。無ければ取得から3時間）
+        var expiresAt: Date? = nil
+
+        var isExpired: Bool {
+            guard let expiresAt else { return false }
+            return Date() >= expiresAt.addingTimeInterval(-300)  // 5分前に切る
+        }
+    }
+
+    /// googlevideo URLのexpireパラメータから有効期限を読む
+    private static func expiry(of url: URL) -> Date {
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let raw = comps.queryItems?.first(where: { $0.name == "expire" })?.value,
+           let epoch = Double(raw), epoch > 0 {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        return Date().addingTimeInterval(3 * 3600)
     }
 
     static func videoID(from urlString: String) -> String? {
@@ -113,7 +133,8 @@ enum YouTubeService {
             label: "\(codec) 約\(Int(kbps.rounded()))kbps",
             kbps: kbps,
             isOpus: isOpus,
-            fileExtension: isOpus ? "webm" : "m4a")
+            fileExtension: isOpus ? "webm" : "m4a",
+            expiresAt: expiry(of: stream.url))
     }
 
     /// 音質スコア：Opusは同ビットレートでAACより効率が良い分を補正する。
@@ -123,21 +144,65 @@ enum YouTubeService {
         choice.kbps * (choice.isOpus ? 1.15 : 1.0)
     }
 
-    /// ストリームURLキャッシュ（抽出が一番遅い。URLは数時間有効なので3時間保持）
+    /// ストリームURLキャッシュ（抽出が一番遅い）。メモリ＋ディスクに保持し、
+    /// アプリ再起動後も命中させる。期限はURLのexpireを尊重し、
+    /// 失敗時はfreshPlaybackChoicesが無効化して取り直す。
     private actor ChoiceCache {
-        var entries: [String: (choices: [StreamChoice], at: Date)] = [:]
+        private struct DiskEntry: Codable {
+            var choices: [StreamChoice]
+            var savedAt: Date
+        }
+        var entries: [String: [StreamChoice]] = [:]
         var inflight: [String: Task<[StreamChoice], Error>] = [:]
+        private var diskLoaded = false
+        private var diskURL: URL {
+            FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("streamURLCache.json")
+        }
+        private func loadDiskIfNeeded() {
+            guard !diskLoaded else { return }
+            diskLoaded = true
+            guard let data = try? Data(contentsOf: diskURL),
+                  let saved = try? JSONDecoder().decode([String: DiskEntry].self, from: data)
+            else { return }
+            for (id, entry) in saved where !entry.choices.isEmpty
+                && !entry.choices.allSatisfy(\.isExpired) {
+                entries[id] = entry.choices
+            }
+        }
+        private func persistDisk() {
+            let snapshot = entries.mapValues {
+                DiskEntry(choices: $0, savedAt: Date())
+            }
+            let url = diskURL
+            Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: url, options: .atomic)
+                }
+            }
+        }
         func get(_ id: String) -> [StreamChoice]? {
-            guard let e = entries[id], Date().timeIntervalSince(e.at) < 3 * 3600 else { return nil }
-            return e.choices
+            loadDiskIfNeeded()
+            guard let choices = entries[id], !choices.isEmpty,
+                  !choices.allSatisfy(\.isExpired) else {
+                if entries[id] != nil { entries[id] = nil; persistDisk() }
+                return nil
+            }
+            return choices.filter { !$0.isExpired }
         }
         func set(_ id: String, _ choices: [StreamChoice]) {
-            entries[id] = (choices, Date()); inflight[id] = nil
+            loadDiskIfNeeded()
+            entries[id] = choices; inflight[id] = nil
+            persistDisk()
         }
         func task(_ id: String) -> Task<[StreamChoice], Error>? { inflight[id] }
         func setTask(_ id: String, _ task: Task<[StreamChoice], Error>) { inflight[id] = task }
         func clearTask(_ id: String) { inflight[id] = nil }
-        func remove(_ id: String) { entries[id] = nil; inflight[id] = nil }
+        func remove(_ id: String) {
+            loadDiskIfNeeded()
+            entries[id] = nil; inflight[id] = nil
+            persistDisk()
+        }
     }
     private static let choiceCache = ChoiceCache()
 
@@ -147,10 +212,14 @@ enum YouTubeService {
         set { UserDefaults.standard.set(newValue, forKey: "opusPlaybackUnsupported") }
     }
 
-    /// 次曲などのストリームを先読み（再生開始を即時にする）
-    static func prefetch(videoID: String) {
-        Task(priority: .userInitiated) {
+    /// 次曲などのストリームを先読み（再生開始を即時にする）。
+    /// warm=falseならURL解決だけ（検索上位の2曲目以降用、帯域を食わない）。
+    /// 先読みはタップした曲の抽出より優先度を下げ、競合させない。
+    static func prefetch(videoID: String, warm: Bool = true,
+                         priority: TaskPriority = .utility) {
+        Task(priority: priority) {
             guard let choices = try? await audioChoices(videoID: videoID),
+                  warm,
                   let aac = choices.filter({ !$0.isOpus }).max(by: { $0.kbps < $1.kbps })
             else { return }
             // 先頭64KBをRangeで温める：googlevideoのTTFB/CDNキャッシュを
@@ -190,6 +259,10 @@ enum YouTubeService {
         let version: String
         let userAgent: String
         let client: [String: Any]
+        /// 途中403の罠が無い経路か（VISIONOSのみtrue。検証免除で即再生）
+        var trusted: Bool = false
+        /// レース開始の遅延（VISIONOSを先行させ、他は予備に回す）
+        var startDelay: Double = 0
     }
     private static let visionUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     private static let clientSpecs: [ClientSpec] = [
@@ -197,20 +270,20 @@ enum YouTubeService {
             "clientName": "VISIONOS", "clientVersion": "1.02",
             "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
             "osName": "visionOS", "osVersion": "26.5.23O471",
-        ]),
+        ], trusted: true),
         ClientSpec(headerID: "5", version: "20.10.4",
                    userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                    client: [
             "clientName": "IOS", "clientVersion": "20.10.4",
             "deviceMake": "Apple", "deviceModel": "iPhone16,2",
             "osName": "iOS", "osVersion": "18.3.2.22D82",
-        ]),
+        ], startDelay: 0.25),
         ClientSpec(headerID: "3", version: "20.10.38",
                    userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
                    client: [
             "clientName": "ANDROID", "clientVersion": "20.10.38",
             "osName": "Android", "osVersion": "14", "androidSdkVersion": 34,
-        ]),
+        ], startDelay: 0.5),
     ]
 
     private static func fetchChoicesDirect(videoID: String,
@@ -272,7 +345,9 @@ enum YouTubeService {
                 fileExtension: isOpus ? "webm" : "m4a",
                 userAgent: spec.userAgent,
                 contentLength: Int64(f["contentLength"] as? String ?? "") ?? 0,
-                loudnessLUFS: formatLUFS ?? trackLUFS))
+                loudnessLUFS: formatLUFS ?? trackLUFS,
+                trusted: spec.trusted,
+                expiresAt: expiry(of: url)))
         }
         guard status == "OK", !choices.isEmpty else {
             throw NSError(domain: "MyMusic", code: 6,
@@ -281,15 +356,16 @@ enum YouTubeService {
         return choices
     }
 
-    /// URLが本当に取れるか、1.5MB付近（短い曲はファイル長の半分）の
-    /// Range 1KBで検証する。先頭だけ取れて途中403のURLを弾く。
+    /// URLが本当に取れるか、再生60秒付近のRange 1KBで検証する。
+    /// 先頭だけ取れて途中403になるURLを弾く（信頼経路では呼ばない）。
     private static func verify(_ choices: [StreamChoice]) async -> Bool {
         let probe = choices.filter { !$0.isOpus }.max(by: { $0.kbps < $1.kbps })
             ?? choices.max(by: { qualityScore($0) < qualityScore($1) })
         guard let probe else { return false }
-        var offset: Int64 = 1_500_000
+        // 60秒付近のバイト位置（kbps→bytes/sec換算）。短い曲は終盤手前まで
+        var offset = Int64(max(probe.kbps, 64) * 1000 / 8 * 60)
         if probe.contentLength > 0 {
-            offset = min(offset, max(0, probe.contentLength / 2))
+            offset = min(offset, max(0, probe.contentLength * 2 / 3))
         }
         var req = URLRequest(url: probe.url)
         req.setValue("bytes=\(offset)-\(offset + 1023)", forHTTPHeaderField: "Range")
@@ -305,16 +381,23 @@ enum YouTubeService {
     }
 
     private static func fetchChoices(videoID: String) async throws -> [StreamChoice] {
-        // 3クライアント並行レース：最初に検証を通ったものを採用し他はキャンセル
+        // VISIONOS先行レース：信頼経路（VISIONOS）は検証を待たず即採用し、
+        // 予備クライアントだけ60秒付近のRange検証を通ったものを採用する。
+        // 403等で失敗した場合はストール復旧のfresh URL再取得が担保する
         let raced: [StreamChoice]? = await withTaskGroup(
             of: [StreamChoice]?.self
         ) { group in
             for spec in clientSpecs {
                 group.addTask {
+                    if spec.startDelay > 0 {
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(spec.startDelay * 1_000_000_000))
+                        guard !Task.isCancelled else { return nil }
+                    }
                     guard let choices = try? await fetchChoicesDirect(
-                        videoID: videoID, spec: spec),
-                          await verify(choices) else { return nil }
-                    return choices
+                        videoID: videoID, spec: spec) else { return nil }
+                    if spec.trusted { return choices }
+                    return await verify(choices) ? choices : nil
                 }
             }
             for await result in group {

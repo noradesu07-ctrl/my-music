@@ -63,18 +63,44 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// 保存は直列キューで非同期に行う（JSON化と書込でメインを止めない）。
+    /// 値型のスナップショットを渡すので、順序はキューで保証される。
+    private let saveQueue = DispatchQueue(label: "mymusic.library-save", qos: .utility)
+
     func save() {
-        if let data = try? JSONEncoder().encode(tracks) { try? data.write(to: indexURL) }
-        if let data = try? JSONEncoder().encode(playlists) { try? data.write(to: playlistsURL) }
-        if let data = try? JSONEncoder().encode(folders) { try? data.write(to: foldersURL) }
+        let tracksSnapshot = tracks
+        let playlistsSnapshot = playlists
+        let foldersSnapshot = folders
+        let index = indexURL, playlistsFile = playlistsURL, foldersFile = foldersURL
+        saveQueue.async {
+            if let data = try? JSONEncoder().encode(tracksSnapshot) {
+                try? data.write(to: index, options: .atomic)
+            }
+            if let data = try? JSONEncoder().encode(playlistsSnapshot) {
+                try? data.write(to: playlistsFile, options: .atomic)
+            }
+            if let data = try? JSONEncoder().encode(foldersSnapshot) {
+                try? data.write(to: foldersFile, options: .atomic)
+            }
+        }
     }
 
     private func saveHistory() {
-        if let data = try? JSONEncoder().encode(history) { try? data.write(to: historyURL) }
+        let snapshot = history
+        let url = historyURL
+        saveQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
     private func saveFollowed() {
-        if let data = try? JSONEncoder().encode(followedArtists) {
-            try? data.write(to: followedURL)
+        let snapshot = followedArtists
+        let url = followedURL
+        saveQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 

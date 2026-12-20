@@ -1,46 +1,90 @@
 import Foundation
+import CryptoKit
 
-struct FetchedLyrics {
+struct FetchedLyrics: Codable {
     var synced: [LyricLine] = []
     var plain: String = ""
     var source: String = ""
     var isEmpty: Bool { synced.isEmpty && plain.isEmpty }
 }
 
-/// LRCLIB → LiriQo(full=1, QQ/PetitLyrics等) → lyrics.ovh の順に取得
+/// 歌詞のディスクキャッシュ（videoID、無ければ曲名+アーティストがキー）。
+/// 取得済みは次回即表示、見つからなかった記録は1日だけ保持して
+/// 重い取得先への再試行を繰り返さない。
+enum LyricsDiskCache {
+    private struct Entry: Codable {
+        var lyrics: FetchedLyrics
+        var savedAt: Date
+    }
+    private static var directory: URL {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LyricsCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    static func key(videoID: String?, title: String, artist: String) -> String {
+        if let videoID, !videoID.isEmpty { return "yt:" + videoID }
+        return "meta:" + UnifiedSearch.normalize(title) + "|" + UnifiedSearch.normalize(artist)
+    }
+    private static func fileURL(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(hex + ".json")
+    }
+    /// nil=未キャッシュ。空のFetchedLyrics=「見つからなかった」記録（1日有効）
+    static func load(key: String) -> FetchedLyrics? {
+        guard let data = try? Data(contentsOf: fileURL(for: key)),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data)
+        else { return nil }
+        let age = Date().timeIntervalSince(entry.savedAt)
+        if entry.lyrics.isEmpty, age > 24 * 3600 { return nil }
+        if age > 180 * 24 * 3600 { return nil }
+        return entry.lyrics
+    }
+    static func store(_ lyrics: FetchedLyrics, key: String) {
+        let entry = Entry(lyrics: lyrics, savedAt: Date())
+        guard let data = try? JSONEncoder().encode(entry) else { return }
+        let url = fileURL(for: key)
+        Task.detached(priority: .utility) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+/// LRCLIB → LiriQo(full=1, QQ/PetitLyrics等) の順に取得。
+/// lyrics.ovhは邦楽でほぼ当たらず約6秒待たされる実測のため使わない。
 enum LyricsService {
-    private static var session: URLSession {
+    /// 接続を使い回す共有セッション（毎回新規生成だとTLS握手からやり直しになる）
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 75
+        config.timeoutIntervalForRequest = 20
         config.httpAdditionalHeaders = [
             "User-Agent": "MyMusic/1.0 (personal iOS app)",
             "X-Client-ID": "mymusic-ios-personal",
         ]
         return URLSession(configuration: config)
-    }
+    }()
 
-    /// Mp3Taggerと同じ順序：LRCLIB exact+search → LiriQo full=1 → lyrics.ovh
-    /// → タイトル変種（(Live)等除去）でLRCLIB/LiriQo再試行
+    /// 直列チェーン（取り込み用）。全体で約30秒を上限に打ち切る。
+    /// 再生時の高速取得はPlayerManager側の並行レースを使う。
     static func fetch(title: String, artist: String, album: String = "",
                       duration: Double = 0,
                       onStatus: ((String) -> Void)? = nil) async -> FetchedLyrics {
+        let deadline = Date().addingTimeInterval(30)
         onStatus?("LRCLIBで探してる…")
         if let r = await fetchLRCLIB(title: title, artist: artist, album: album, duration: duration),
            !r.isEmpty { return r }
-        onStatus?("LiriQo（QQ Music / PetitLyrics等）で探してる…少し時間がかかるよ")
-        if let r = await fetchLiriQo(title: title, artist: artist, duration: duration),
-           !r.isEmpty { return r }
-        onStatus?("lyrics.ovhで探してる…")
-        if let r = await fetchLyricsOvh(title: title, artist: artist), !r.isEmpty { return r }
         let stripped = stripTitleVariant(title)
-        if stripped != title {
-            onStatus?("タイトルを変えてもう一度探してる…")
+        if stripped != title, Date() < deadline {
             if let r = await fetchLRCLIB(title: stripped, artist: artist, album: album, duration: duration),
                !r.isEmpty { return r }
-            if let r = await fetchLiriQo(title: stripped, artist: artist, duration: duration),
-               !r.isEmpty { return r }
-            if let r = await fetchLyricsOvh(title: stripped, artist: artist), !r.isEmpty { return r }
         }
+        guard Date() < deadline else { return FetchedLyrics() }
+        onStatus?("LiriQo（QQ Music / PetitLyrics等）で探してる…少し時間がかかるよ")
+        // LiriQoは最後の砦。タイトル変種がある時は変種側で1回だけ引く
+        let liriTitle = stripped != title ? stripped : title
+        if let r = await fetchLiriQo(title: liriTitle, artist: artist, duration: duration),
+           !r.isEmpty { return r }
         return FetchedLyrics()
     }
 
@@ -53,7 +97,7 @@ enum LyricsService {
         let syncedLyrics: String?
     }
 
-    private static func fetchLRCLIB(title: String, artist: String, album: String,
+    static func fetchLRCLIB(title: String, artist: String, album: String,
                                     duration: Double) async -> FetchedLyrics? {
         // exact get
         var comps = URLComponents(string: "https://lrclib.net/api/get")!
@@ -63,7 +107,8 @@ enum LyricsService {
             URLQueryItem(name: "album_name", value: album),
             URLQueryItem(name: "duration", value: duration > 0 ? String(Int(duration.rounded())) : ""),
         ]
-        if let item = await getJSON(comps.url!, as: LRCLIBItem.self),
+        if let item = await getJSON(comps.url!, as: LRCLIBItem.self, timeout: 6),
+           durationMatches(item.duration, duration),
            let r = convert(item, source: "LRCLIB"), !r.isEmpty { return r }
         // search fallback
         var search = URLComponents(string: "https://lrclib.net/api/search")!
@@ -71,17 +116,23 @@ enum LyricsService {
             URLQueryItem(name: "track_name", value: title),
             URLQueryItem(name: "artist_name", value: artist),
         ]
-        guard let items = await getJSON(search.url!, as: [LRCLIBItem].self), !items.isEmpty else { return nil }
+        guard let items = await getJSON(search.url!, as: [LRCLIBItem].self, timeout: 6), !items.isEmpty else { return nil }
         let sorted = items.sorted { a, b in
             let aSync = (a.syncedLyrics?.isEmpty == false) ? 0 : 1
             let bSync = (b.syncedLyrics?.isEmpty == false) ? 0 : 1
             if aSync != bSync { return aSync < bSync }
             return abs((a.duration ?? 0) - duration) < abs((b.duration ?? 0) - duration)
         }
-        for item in sorted {
+        for item in sorted where durationMatches(item.duration, duration) {
             if let r = convert(item, source: "LRCLIB"), !r.isEmpty { return r }
         }
         return nil
+    }
+
+    /// 誤マッチ防止：曲長が10秒以上違う候補は別バージョンとして弾く
+    private static func durationMatches(_ candidate: Double?, _ duration: Double) -> Bool {
+        guard duration > 0, let candidate, candidate > 0 else { return true }
+        return abs(candidate - duration) <= 10
     }
 
     private static func convert(_ item: LRCLIBItem, source: String) -> FetchedLyrics? {
@@ -113,7 +164,7 @@ enum LyricsService {
         let tracks: [TrackItem]?
     }
 
-    private static func fetchLiriQo(title: String, artist: String, duration: Double) async -> FetchedLyrics? {
+    static func fetchLiriQo(title: String, artist: String, duration: Double) async -> FetchedLyrics? {
         func score(_ t: LiriQoResponse.TrackItem) -> Int {
             var s = 0
             if let timed = t.timed, !timed.isEmpty { s += 100 }
@@ -127,24 +178,25 @@ enum LyricsService {
             if p.hasPrefix("petit") { s += 1 }
             return s
         }
-        for useDuration in [true, false] {
-            var comps = URLComponents(string: "https://api.liriqo-alfarrizi.my.id/v1/lyrics")!
-            var items = [
-                URLQueryItem(name: "title", value: title),
-                URLQueryItem(name: "artist", value: artist),
-                URLQueryItem(name: "full", value: "1"),
-            ]
-            if useDuration, duration > 0 {
-                items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
-            }
-            comps.queryItems = items
-            guard let resp = await getJSON(comps.url!, as: LiriQoResponse.self) else { continue }
-            var candidates = resp.tracks ?? []
-            if let p = resp.primary { candidates.append(p) }
-            guard !candidates.isEmpty else { continue }
-            let best = candidates.max { score($0) < score($1) }!
-            if let r = convert(best), !r.isEmpty { return r }
+        // duration有無で2回引く旧方式は重複リクエストになるため1回だけ。
+        // full=1は実測約13秒と重いので上限20秒で打ち切る
+        var comps = URLComponents(string: "https://api.liriqo-alfarrizi.my.id/v1/lyrics")!
+        var items = [
+            URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "full", value: "1"),
+        ]
+        if duration > 0 {
+            items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
         }
+        comps.queryItems = items
+        guard let resp = await getJSON(comps.url!, as: LiriQoResponse.self, timeout: 20)
+        else { return nil }
+        var candidates = resp.tracks ?? []
+        if let p = resp.primary { candidates.append(p) }
+        guard !candidates.isEmpty else { return nil }
+        let best = candidates.max { score($0) < score($1) }!
+        if let r = convert(best), !r.isEmpty { return r }
         return nil
     }
 
@@ -194,23 +246,12 @@ enum LyricsService {
                              source: "LiriQo(\(item.provider ?? "?"))")
     }
 
-    // MARK: - lyrics.ovh
-    private struct OvhResponse: Decodable { let lyrics: String? }
-
-    private static func fetchLyricsOvh(title: String, artist: String) async -> FetchedLyrics? {
-        let a = artist.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? artist
-        let t = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
-        guard let url = URL(string: "https://api.lyrics.ovh/v1/\(a)/\(t)"),
-              let resp = await getJSON(url, as: OvhResponse.self),
-              let text = resp.lyrics, !text.isEmpty else { return nil }
-        let cleaned = clean(plain: text, synced: [])
-        guard !cleaned.plain.isEmpty else { return nil }
-        return FetchedLyrics(synced: [], plain: cleaned.plain, source: "lyrics.ovh")
-    }
-
     // MARK: - 共通
-    private static func getJSON<T: Decodable>(_ url: URL, as type: T.Type) async -> T? {
-        guard let (data, response) = try? await session.data(from: url),
+    private static func getJSON<T: Decodable>(_ url: URL, as type: T.Type,
+                                               timeout: Double = 20) async -> T? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }

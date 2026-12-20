@@ -130,8 +130,32 @@ enum UnifiedSearch {
     /// 主軸（Spotify、無ければApple）上位曲で音源が紐付いていないものを
     /// 「アーティスト 曲名」で個別検索して補う（例: "Gamble"単体検索の
     /// YTM候補に清水翔太が入っていなくても、主軸1位から辿って見つける）。
+    /// 補完検索の実行中タスク（再生開始時に止めて帯域を空けるため保持）
+    private static var enrichTask: Task<[YouTubeMusicService.Song], Never>?
+    private static let enrichLock = NSLock()
+
+    /// 再生が始まったら補完検索を止める（タップした曲の抽出を最優先）
+    static func cancelEnrichMissing() {
+        enrichLock.lock()
+        let task = enrichTask
+        enrichTask = nil
+        enrichLock.unlock()
+        task?.cancel()
+    }
+
     static func enrichMissing(primary: [(title: String, artist: String, duration: Double)],
                               ytm: [YouTubeMusicService.Song]) async
+        -> [YouTubeMusicService.Song] {
+        let task = Task { await enrichMissingImpl(primary: primary, ytm: ytm) }
+        enrichLock.lock()
+        enrichTask?.cancel()
+        enrichTask = task
+        enrichLock.unlock()
+        return await task.value
+    }
+
+    private static func enrichMissingImpl(primary: [(title: String, artist: String, duration: Double)],
+                                          ytm: [YouTubeMusicService.Song]) async
         -> [YouTubeMusicService.Song] {
         let top = Array(primary.prefix(12))
         let needYTM = top.filter { item in
@@ -150,7 +174,10 @@ enum UnifiedSearch {
                 }
             }
             var out: [YouTubeMusicService.Song] = []
-            for await song in group { if let song { out.append(song) } }
+            for await song in group {
+                if Task.isCancelled { group.cancelAll(); return [] }
+                if let song { out.append(song) }
+            }
             return out
         }
     }

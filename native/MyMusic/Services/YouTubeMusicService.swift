@@ -47,13 +47,14 @@ enum YouTubeMusicService {
     private static func post(endpoint: String, body: [String: Any],
                              clientName: String = "WEB_REMIX",
                              clientVersion version: String = clientVersion,
-                             clientID: String = "67") async throws -> Any {
+                             clientID: String = "67",
+                             timeout: Double = 20) async throws -> Any {
         var comps = URLComponents(string: "https://music.youtube.com/youtubei/v1/\(endpoint)")!
         comps.queryItems = [URLQueryItem(name: "key", value: apiKey),
                             URLQueryItem(name: "prettyPrint", value: "false")]
         var request = URLRequest(url: comps.url!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
@@ -98,10 +99,11 @@ enum YouTubeMusicService {
 
     /// nextエンドポイントから公式タグ（曲名/アーティスト/アルバム/年/ジャケット）と
     /// 歌詞タブのbrowseIdを取得
-    static func fetchDetails(videoID: String) async -> Details? {
+    static func fetchDetails(videoID: String, timeout: Double = 20) async -> Details? {
         if let hit = await cache.detail(videoID) { return hit }
         guard let json = try? await post(endpoint: "next",
-                                         body: ["videoId": videoID, "isAudioOnly": true])
+                                         body: ["videoId": videoID, "isAudioOnly": true],
+                                         timeout: timeout)
         else { return nil }
         var details = Details()
         // 歌詞タブ
@@ -145,7 +147,13 @@ enum YouTubeMusicService {
     /// （WEB_REMIXはプレーンのみ。2026-12実測）。無ければプレーンへフォールバック。
     static func fetchLyrics(videoID: String) async -> FetchedLyrics? {
         if let hit = await cache.lyric(videoID) { return hit }
-        guard let details = await fetchDetails(videoID: videoID),
+        // ディスクキャッシュ（再起動後も即表示。空記録はここでは返さない）
+        let diskKey = LyricsDiskCache.key(videoID: videoID, title: "", artist: "")
+        if let disk = LyricsDiskCache.load(key: diskKey), !disk.isEmpty {
+            await cache.setLyric(videoID, disk)
+            return disk
+        }
+        guard let details = await fetchDetails(videoID: videoID, timeout: 8),
               let browseID = details.lyricsBrowseID else { return nil }
         var result: FetchedLyrics? = nil
         if let json = try? await post(endpoint: "browse", body: ["browseId": browseID],
@@ -162,14 +170,18 @@ enum YouTubeMusicService {
             }
         }
         if result == nil,
-           let json = try? await post(endpoint: "browse", body: ["browseId": browseID]) {
+           let json = try? await post(endpoint: "browse", body: ["browseId": browseID],
+                                      timeout: 8) {
             var plain = ""
             collectPlainLyrics(json, into: &plain)
             if !plain.isEmpty {
                 result = FetchedLyrics(synced: [], plain: plain, source: "YouTube Music")
             }
         }
-        if let result { await cache.setLyric(videoID, result) }
+        if let result {
+            await cache.setLyric(videoID, result)
+            LyricsDiskCache.store(result, key: diskKey)
+        }
         return result
     }
 
