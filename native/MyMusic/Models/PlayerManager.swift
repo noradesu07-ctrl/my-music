@@ -66,6 +66,9 @@ final class PlayerManager: NSObject, ObservableObject {
     private var audioSessionObservers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
     private var isInterrupted = false
+    /// interruption .endedとsecondary audio hint .endの両方が来ても
+    /// 再開処理を二重に走らせないための冪等フラグ
+    private var interruptionResumeDone = false
     // ストール（再生中なのに位置が進まない）検知・復旧
     private var stallLastPosition: Double = 0
     private var stallLastAdvanceAt = Date()
@@ -133,6 +136,9 @@ final class PlayerManager: NSObject, ObservableObject {
     // MARK: - 音声割り込み・出力先変更
     /// 電話/Siri/他アプリの割り込みが終わったら、割り込み前に再生中だった
     /// 場合は自動で再開する。イヤホンが抜けたら一時停止する（標準動作）。
+    /// YouTube等の動画アプリは前面にある間セッションを握り続け、
+    /// interruption .endedが来ないことがあるため、「他のアプリの音が
+    /// 止んだ」secondary audio hintも聞いて二重に再開を試みる（v0.46）。
     private func setupAudioSessionObservers() {
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
@@ -142,10 +148,55 @@ final class PlayerManager: NSObject, ObservableObject {
             Task { @MainActor in self?.handleInterruption(note) }
         })
         audioSessionObservers.append(center.addObserver(
+            forName: AVAudioSession.secondaryAudioShouldBeSilencedHintNotification,
+            object: session, queue: .main) { [weak self] note in
+            Task { @MainActor in self?.handleSecondaryAudioHint(note) }
+        })
+        audioSessionObservers.append(center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session, queue: .main) { [weak self] note in
             Task { @MainActor in self?.handleRouteChange(note) }
         })
+    }
+
+    /// 割り込み開始の共通処理。既に割り込み中なら記録済みの
+    /// wasPlayingBeforeInterruptionを上書きしない（trueをfalseで潰さない）。
+    private func beginInterruption(source: String) {
+        if !isInterrupted {
+            wasPlayingBeforeInterruption = wantsPlay
+            interruptionResumeDone = false
+        }
+        isInterrupted = true
+        noteDiagnostic("\(source)開始\(wantsPlay ? "・再生中だった" : "")")
+        syncPlaybackState()
+    }
+
+    /// 割り込み終了後の自動再開の共通処理。interruption .endedと
+    /// secondary audio hint .endの両方から呼ばれるが、再開済みなら
+    /// 何もしない（冪等）。自分で一時停止していた場合は再開しない。
+    private func resumeAfterInterruption(source: String, detail: String = "") {
+        if interruptionResumeDone { return }
+        isInterrupted = false
+        if wasPlayingBeforeInterruption {
+            interruptionResumeDone = true
+            wasPlayingBeforeInterruption = false
+            // shouldResumeの有無にかかわらず、割り込み前に再生中だったら戻す
+            wantsPlay = true
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if let streamPlayer {
+                streamPlayer.playImmediately(atRate: 1.0)
+            } else if let player {
+                player.play()
+            }
+            // 抽出中（プレイヤー未生成）ならwantsPlayだけ戻し、生成時に開始する
+            resetStallTracking(position: currentTime)
+            noteDiagnostic("\(source)終了→自動再開\(detail)")
+        } else {
+            noteDiagnostic("\(source)終了（再生していなかったので再開なし）")
+        }
+        syncPlaybackState()
+        updateNowPlayingInfo()
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -153,34 +204,26 @@ final class PlayerManager: NSObject, ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            wasPlayingBeforeInterruption = wantsPlay
-            isInterrupted = true
-            noteDiagnostic("割り込み開始（電話/Siri/他アプリ）\(wantsPlay ? "・再生中だった" : "")")
-            syncPlaybackState()
+            beginInterruption(source: "割り込み（電話/Siri/他アプリ）")
         case .ended:
-            isInterrupted = false
             let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
                 .contains(.shouldResume)
-            if wasPlayingBeforeInterruption {
-                // shouldResumeの有無にかかわらず、割り込み前に再生中だったら戻す
-                wantsPlay = true
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-                try? AVAudioSession.sharedInstance().setActive(true)
-                if let streamPlayer {
-                    streamPlayer.playImmediately(atRate: 1.0)
-                } else if let player {
-                    player.play()
-                }
-                // 抽出中（プレイヤー未生成）ならwantsPlayだけ戻し、生成時に開始する
-                resetStallTracking(position: currentTime)
-                noteDiagnostic("割り込み終了→自動再開\(shouldResume ? "" : "（shouldResumeなし）")")
-            } else {
-                noteDiagnostic("割り込み終了（再生していなかったので再開なし）")
-            }
-            wasPlayingBeforeInterruption = false
-            syncPlaybackState()
-            updateNowPlayingInfo()
+            resumeAfterInterruption(source: "割り込み",
+                                    detail: shouldResume ? "" : "（shouldResumeなし）")
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleSecondaryAudioHint(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
+              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
+        switch type {
+        case .begin:
+            beginInterruption(source: "他アプリ再生（secondary audio hint）")
+        case .end:
+            resumeAfterInterruption(source: "他アプリ再生（secondary audio hint）")
         @unknown default:
             break
         }
@@ -211,6 +254,7 @@ final class PlayerManager: NSObject, ObservableObject {
         isBuffering = false
         isPlaying = false
         wantsPlay = false
+        wasPlayingBeforeInterruption = false
         noteDiagnostic("再生エラー：\(message)")
         updateNowPlayingInfo()
     }
@@ -463,6 +507,9 @@ final class PlayerManager: NSObject, ObservableObject {
     private func stopPlayback() {
         cancelCrossfade()
         wantsPlay = false
+        // 自分で止めた場合は割り込み終了でも自動再開しない
+        wasPlayingBeforeInterruption = false
+        isInterrupted = false
         isPlaying = false
         isBuffering = false
         streamPlayer?.pause()
