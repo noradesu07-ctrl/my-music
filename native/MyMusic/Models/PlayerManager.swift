@@ -464,14 +464,18 @@ final class PlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// secondary audio hintは前面＋アクティブセッションのアプリにしか
+    /// 届かないため、割り込みとしては扱わない（v0.51）。
+    /// 前面で他アプリの音が始まっただけで割り込み状態に入ると誤作動する。
+    /// 切り分け用に診断ログへ記録するだけにする。
     private func handleSecondaryAudioHint(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
               let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
         switch type {
         case .begin:
-            beginInterruption(source: "他アプリ再生（secondary audio hint）")
+            noteDiagnostic("他アプリ再生hint開始（前面通知・割り込み扱いしない）")
         case .end:
-            resumeAfterInterruption(source: "他アプリ再生（secondary audio hint）")
+            noteDiagnostic("他アプリ再生hint終了（前面通知・割り込み扱いしない）")
         @unknown default:
             break
         }
@@ -1187,19 +1191,16 @@ final class PlayerManager: NSObject, ObservableObject {
         return item
     }
 
-    /// tickで実位置を受け取り、「実際に進んでいるか」を記録する。
-    /// 割り込みフラグが残ったまま位置が進んでいたら（endedが来なかった等）
-    /// ここで解除する。シークの跳びは前進として数えない。
+    /// tickで実位置を受け取り、「実際に進んでいるか」を表示用に記録する。
+    /// シークの跳びは前進として数えない。
+    /// 位置が進んでいることを根拠に割り込み状態・見張り・キープアライブを
+    /// 解除してはいけない（v0.51で削除）。割り込み開始直後は止まる直前の
+    /// 位置進行が残っており、同じ秒に解除すると再開の仕組みが全部死ぬ
+    /// ことが実機ログで確認された。
     private func notePositionForDisplay(_ t: Double) {
         if displayLastPosition >= 0,
            t > displayLastPosition + 0.1, t < displayLastPosition + 2 {
             lastPositionAdvanceAt = Date()
-            if isInterrupted {
-                // フラグだけでなく見張り・キープアライブも止める。
-                // 放置するとmixカテゴリ＋無音ループが並走する（v0.50）
-                resetInterruptionState()
-                noteDiagnostic("割り込みフラグ残留を解除（再生が進んでいるため）")
-            }
         }
         displayLastPosition = t
     }
