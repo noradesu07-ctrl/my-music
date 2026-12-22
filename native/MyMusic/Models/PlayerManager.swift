@@ -69,6 +69,11 @@ final class PlayerManager: NSObject, ObservableObject {
     /// interruption .endedとsecondary audio hint .endの両方が来ても
     /// 再開処理を二重に走らせないための冪等フラグ
     private var interruptionResumeDone = false
+    /// 他アプリ再生時にiOSが送るリモート一時停止の記録（v0.47）。
+    /// pauseCommandでwantsPlay=falseになった直後に割り込みが始まると
+    /// 「再生していなかった」と誤判定するため、時刻と再生中だったかを残す
+    private var remotePauseAt: Date?
+    private var remotePauseWasPlaying = false
     // ストール（再生中なのに位置が進まない）検知・復旧
     private var stallLastPosition: Double = 0
     private var stallLastAdvanceAt = Date()
@@ -162,12 +167,23 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 割り込み開始の共通処理。既に割り込み中なら記録済みの
     /// wasPlayingBeforeInterruptionを上書きしない（trueをfalseで潰さない）。
     private func beginInterruption(source: String) {
+        var viaRemotePause = false
         if !isInterrupted {
             wasPlayingBeforeInterruption = wantsPlay
+            // 直近のリモート一時停止（他アプリ再生時にiOSが送るpauseCommand）
+            // の直後なら、その時再生中だったものとして扱う（v0.47）
+            if let remotePauseAt,
+               Date().timeIntervalSince(remotePauseAt) <= 3,
+               remotePauseWasPlaying {
+                wasPlayingBeforeInterruption = true
+                viaRemotePause = true
+            }
             interruptionResumeDone = false
+            remotePauseAt = nil
+            remotePauseWasPlaying = false
         }
         isInterrupted = true
-        noteDiagnostic("\(source)開始\(wantsPlay ? "・再生中だった" : "")")
+        noteDiagnostic("\(source)開始\(wasPlayingBeforeInterruption ? "・再生中だった" : "")\(viaRemotePause ? "（リモート一時停止直後）" : "")")
         syncPlaybackState()
     }
 
@@ -1147,7 +1163,15 @@ final class PlayerManager: NSObject, ObservableObject {
         isBuffering = false
     }
 
+    /// ユーザー自身の再生/一時停止。リモート一時停止の記録は消し、
+    /// 後続の割り込みで誤って自動再開しないようにする
     func toggle() {
+        remotePauseAt = nil
+        remotePauseWasPlaying = false
+        performToggle()
+    }
+
+    private func performToggle() {
         wantsPlay.toggle()
         if isInterrupted { wasPlayingBeforeInterruption = wantsPlay }
         if wantsPlay {
@@ -1331,6 +1355,17 @@ final class PlayerManager: NSObject, ObservableObject {
         if repeatMode == 2, let current { start(current) } else { next() }
     }
 
+    /// リモート一時停止（ロック画面/コントロールセンター操作のほか、
+    /// 他アプリ再生時にiOSが送ってくる）。記録してから止めることで、
+    /// 直後に割り込みが始まった場合に自動再開の対象にできる（v0.47）
+    private func handleRemotePause() {
+        guard wantsPlay else { return }
+        remotePauseAt = Date()
+        remotePauseWasPlaying = true
+        performToggle()
+        noteDiagnostic("リモート一時停止を受信")
+    }
+
     // MARK: - Lock screen / Control Center
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
@@ -1339,7 +1374,7 @@ final class PlayerManager: NSObject, ObservableObject {
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.wantsPlay == true { self?.toggle() } }
+            Task { @MainActor in self?.handleRemotePause() }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
