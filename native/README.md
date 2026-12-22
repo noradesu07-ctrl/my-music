@@ -73,3 +73,5 @@ SPM依存：YouTubeKit（alexeichhorn、MIT）。
 - v0.34 build58: TabView廃止・自前タブ切替、再生画面全画面修正（Actions #93はランナー確保失敗でキャンセル、本追記で再実行）
 
 - v0.39: Spotifyプレイリスト取り込み（自分のプレイリストをMyMusicへ、読み取り専用）
+
+<!-- v0.46 build70 re-run: runner acquisition timeout on #108 -->
