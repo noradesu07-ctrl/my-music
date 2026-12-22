@@ -76,26 +76,19 @@ final class PlayerManager: NSObject, ObservableObject {
     private var audioSessionObservers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
     private var isInterrupted = false
-    /// interruption .endedとsecondary audio hint .endの両方が来ても
-    /// 再開処理を二重に走らせないための冪等フラグ
+    /// interruption .endedが二重に来ても再開処理を二重に走らせない冪等フラグ
     private var interruptionResumeDone = false
     /// 他アプリ再生時にiOSが送るリモート一時停止の記録（v0.47）。
     /// pauseCommandでwantsPlay=falseになった直後に割り込みが始まると
     /// 「再生していなかった」と誤判定するため、時刻と再生中だったかを残す
     private var remotePauseAt: Date?
     private var remotePauseWasPlaying = false
-    /// 割り込み終了通知が来ない場合の見張り（v0.48）。他アプリが
-    /// セッションを手放さないとinterruption .ended自体が来ないことが
-    /// ある（YouTube PiPを×で閉じた場合等）ため、割り込み中は
-    /// isOtherAudioPlaying等を定期確認し、音が止んだら自前で再開する
-    private var interruptionWatchTask: Task<Void, Never>?
-    /// 無音キープアライブ（v0.49）。割り込み中は音が流れていないと
-    /// iOSにアプリを凍結され、見張りTask自体が止まる。mixWithOthersで
-    /// 無音ループを流して凍結を防ぎ、他アプリが止んだらカテゴリを
-    /// 通常に戻してsetActive(true)で主導権を奪って再開する
-    private var keepAlivePlayer: AVAudioPlayer?
-    /// 通常カテゴリでセッション有効化済みか（正常化ログの重複防止用）
+    /// セッション有効化済みか（有効化ログの重複防止用）
     private var sessionActivatedForPlayback = false
+    /// 割り込み開始時刻。再開意図の期限（10分）判定用（v0.52）
+    private var interruptionBeganAt: Date?
+    /// 再開後の実再生検証タスク（v0.52）
+    private var resumeVerifyTask: Task<Void, Never>?
     // ストール（再生中なのに位置が進まない）検知・復旧
     private var stallLastPosition: Double = 0
     private var stallLastAdvanceAt = Date()
@@ -154,19 +147,21 @@ final class PlayerManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        // カテゴリ設定のみ。有効化は再生開始時（activateForPlayback）に
-        // 遅延する。起動しただけで他アプリの音を止めない（v0.50）
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        // カテゴリはここで一度だけ設定する（v0.52標準形）。
+        // .playback・オプションなし（非mixable）＝Now Playing資格の条件。
+        // 割り込み中もカテゴリは一切変更しない。有効化は明示再生時のみで、
+        // 起動しただけで他アプリの音を止めない
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default, policy: .longFormAudio)
         setupRemoteCommands()
         setupAudioSessionObservers()
     }
 
     // MARK: - 音声割り込み・出力先変更
-    /// 電話/Siri/他アプリの割り込みが終わったら、割り込み前に再生中だった
-    /// 場合は自動で再開する。イヤホンが抜けたら一時停止する（標準動作）。
-    /// YouTube等の動画アプリは前面にある間セッションを握り続け、
-    /// interruption .endedが来ないことがあるため、「他のアプリの音が
-    /// 止んだ」secondary audio hintも聞いて二重に再開を試みる（v0.46）。
+    /// 標準形（v0.52）：電話/Siri等の割り込みが終わり、システムが
+    /// shouldResumeを出した場合のみ自動再開する。他アプリが主導権を
+    /// 握ったままの場合は奪いに行かず止まったままにする（iOSの正常系）。
+    /// イヤホンが抜けたら一時停止する（標準動作）。
     private func setupAudioSessionObservers() {
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
@@ -185,209 +180,101 @@ final class PlayerManager: NSObject, ObservableObject {
             object: session, queue: .main) { [weak self] note in
             Task { @MainActor in self?.handleRouteChange(note) }
         })
-        // 前面に戻ったときにも見張り確認を1回行う（v0.48）
-        audioSessionObservers.append(center.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.checkInterruptionWatchOnce() }
-        })
     }
 
-    /// 他アプリの音が止んでいるか。hintは相手がセッションを保持している
-    /// 間trueのままになり奪取に到達しない疑いがあるため判定に使わず、
-    /// isOtherAudioPlayingのみで見る（hintはログに残す。v0.50）
-    private var otherAudioIsQuiet: Bool {
-        !AVAudioSession.sharedInstance().isOtherAudioPlaying
-    }
-
-    /// セッション正常化の唯一の入口（v0.50）。キープアライブ停止→
-    /// カテゴリ通常（.playback、mixなし）→setActive(true)。
-    /// mixableのままだとNow Playing所有者になれないため、全再生入口が
-    /// 必ずここを通る。成否は診断ログに残す（通常状態からの再有効化は
-    /// ログを汚さないよう省略）。
+    /// セッション有効化の唯一の入口（v0.52標準形）。
+    /// カテゴリはinitで設定済みで、ここでは変更しない（mix化・奪取は全廃）。
+    /// 明示再生・shouldResume再開のときだけsetActive(true)し、
+    /// 成功してから再生命令を出す。成否は診断ログに残す。
     @discardableResult
     private func activateForPlayback(reason: String) -> Bool {
-        let session = AVAudioSession.sharedInstance()
-        let wasMixable = session.categoryOptions.contains(.mixWithOthers)
-            || keepAlivePlayer != nil
-        stopKeepAliveIfNeeded()
         do {
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            if wasMixable || !sessionActivatedForPlayback {
-                noteDiagnostic("セッション正常化成功（\(reason)）")
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !sessionActivatedForPlayback {
+                noteDiagnostic("セッション有効化成功（\(reason)）")
             }
             sessionActivatedForPlayback = true
             return true
         } catch {
             sessionActivatedForPlayback = false
-            noteDiagnostic("セッション正常化失敗（\(reason)）：\(error.localizedDescription)")
+            noteDiagnostic("セッション有効化失敗（\(reason)）：\(error.localizedDescription)")
             return false
         }
     }
 
-    /// 割り込み状態・見張り・キープアライブの一括初期化（v0.50）。
-    /// 曲開始・停止・エラー・出力先変更・手動再生で状態を残留させない
+    /// ユーザー停止時にセッションを解放し、止めていた他アプリへ
+    /// 再開の合図を送る（v0.52）。割り込み中は呼ばない（保持が標準形）。
+    private func deactivateSessionForUserStop() {
+        sessionActivatedForPlayback = false
+        try? AVAudioSession.sharedInstance()
+            .setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 割り込み状態の一括初期化。曲開始・停止・エラー・出力先変更・
+    /// 手動再生で状態を残留させない
     private func resetInterruptionState() {
-        stopInterruptionWatch()
+        resumeVerifyTask?.cancel()
+        resumeVerifyTask = nil
         isInterrupted = false
         wasPlayingBeforeInterruption = false
         interruptionResumeDone = false
+        interruptionBeganAt = nil
         remotePauseAt = nil
         remotePauseWasPlaying = false
     }
 
-    /// 前面復帰時の1回確認：割り込み中で他アプリの音が止んでいれば再開
-    private func checkInterruptionWatchOnce() {
-        guard isInterrupted, wasPlayingBeforeInterruption,
-              !interruptionResumeDone, otherAudioIsQuiet else { return }
-        resumeAfterInterruption(source: "見張り（前面復帰）")
-    }
-
-    /// 無音キープアライブ開始。メモリ上で生成した無音WAVを
-    /// mixWithOthersでループ再生し、他アプリと競合せずに凍結を防ぐ
-    private func startKeepAliveIfNeeded() {
-        guard keepAlivePlayer == nil, isInterrupted,
-              wasPlayingBeforeInterruption else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default,
-                                    options: [.mixWithOthers])
-            try session.setActive(true)
-            let player = try AVAudioPlayer(data: Self.silentWAVData())
-            player.numberOfLoops = -1
-            player.volume = 1
-            player.prepareToPlay()
-            if player.play() {
-                keepAlivePlayer = player
-                sessionActivatedForPlayback = false
-                noteDiagnostic("キープアライブ開始（無音ループ、カテゴリmixWithOthers）")
-            } else {
-                noteDiagnostic("キープアライブ開始失敗（play不可）")
-                try? session.setCategory(.playback, mode: .default)
+    /// プレイヤーの実状態の要約（診断ログ用、v0.52）。
+    /// 「再開命令を出した」ではなく実状態で成否を切り分ける
+    private var playerStateSummary: String {
+        if let streamPlayer {
+            let status: String
+            switch streamPlayer.timeControlStatus {
+            case .playing: status = "playing"
+            case .waitingToPlayAtSpecifiedRate: status = "waiting"
+            case .paused: status = "paused"
+            @unknown default: status = "unknown"
             }
-        } catch {
-            noteDiagnostic("キープアライブ開始失敗：\(error.localizedDescription)")
-            try? session.setCategory(.playback, mode: .default)
-        }
-    }
-
-    /// キープアライブ停止＋カテゴリを通常（mixなし）に戻す。
-    /// 動いていなければ何もしない（通常再生のカテゴリに触らない）
-    private func stopKeepAliveIfNeeded() {
-        guard keepAlivePlayer != nil else { return }
-        keepAlivePlayer?.stop()
-        keepAlivePlayer = nil
-        try? AVAudioSession.sharedInstance()
-            .setCategory(.playback, mode: .default)
-        noteDiagnostic("キープアライブ停止")
-    }
-
-    /// 1秒の無音WAV（8kHz/16bit/mono）をメモリ上で生成する
-    private static func silentWAVData() -> Data {
-        let sampleRate = 8000
-        let dataSize = sampleRate * 2
-        var data = Data()
-        func appendString(_ str: String) { data.append(str.data(using: .ascii)!) }
-        func appendUInt32(_ v: UInt32) {
-            var le = v.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-        func appendUInt16(_ v: UInt16) {
-            var le = v.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-        appendString("RIFF"); appendUInt32(UInt32(36 + dataSize))
-        appendString("WAVEfmt "); appendUInt32(16)
-        appendUInt16(1); appendUInt16(1)               // PCM, mono
-        appendUInt32(UInt32(sampleRate)); appendUInt32(UInt32(sampleRate * 2))
-        appendUInt16(2); appendUInt16(16)              // blockAlign, bits
-        appendString("data"); appendUInt32(UInt32(dataSize))
-        data.append(Data(count: dataSize))             // 全サンプル0=無音
-        return data
-    }
-
-    /// 割り込み中の見張り開始。二重起動しない。30分で打ち切る
-    private func startInterruptionWatchIfNeeded() {
-        startKeepAliveIfNeeded()
-        guard interruptionWatchTask == nil,
-              isInterrupted, wasPlayingBeforeInterruption else { return }
-        noteDiagnostic("見張り開始（他アプリの音が止んだら再開）")
-        interruptionWatchTask = Task { @MainActor [weak self] in
-            let deadline = Date().addingTimeInterval(30 * 60)
-            var quietStreak = 0
-            var lastOther: Bool? = nil
-            var lastHint: Bool? = nil
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard let self, !Task.isCancelled else { return }
-                // 再開済み・自分で止めた等で条件が崩れたら見張り終了
-                guard self.isInterrupted, self.wasPlayingBeforeInterruption,
-                      !self.interruptionResumeDone else {
-                    self.interruptionWatchTask = nil
-                    self.stopKeepAliveIfNeeded()
-                    return
-                }
-                if Date() >= deadline {
-                    self.noteDiagnostic("見張り終了（30分経過）")
-                    self.interruptionWatchTask = nil
-                    self.stopKeepAliveIfNeeded()
-                    return
-                }
-                // キープアライブがシステムに止められていたら再開を試みる。
-                // 止まったままだと凍結防止が効かず見張り自体が死ぬ（v0.50）
-                if let keepAlive = self.keepAlivePlayer, !keepAlive.isPlaying {
-                    self.noteDiagnostic("キープアライブ停止を検知→再開試行")
-                    self.keepAlivePlayer = nil
-                    self.startKeepAliveIfNeeded()
-                }
-                // 判定値が変わったら診断に残す（実機切り分け用）。
-                // hintはログのみで判定には使わない（v0.50）
-                let session = AVAudioSession.sharedInstance()
-                let other = session.isOtherAudioPlaying
-                let hint = session.secondaryAudioShouldBeSilencedHint
-                if other != lastOther || hint != lastHint {
-                    lastOther = other; lastHint = hint
-                    self.noteDiagnostic("見張り判定 otherAudio=\(other) hint=\(hint)")
-                }
-                // 割り込み直後の一瞬の無音で誤って再開しないよう、
-                // isOtherAudioPlaying=falseが連続2回（約3秒）続いたら
-                // セッション正常化で主導権を奪って再開する
-                if !other {
-                    quietStreak += 1
-                    if quietStreak >= 2 {
-                        if self.activateForPlayback(reason: "見張り奪取") {
-                            self.noteDiagnostic("セッション奪取成功")
-                            self.interruptionWatchTask = nil
-                            self.resumeAfterInterruption(source: "見張り")
-                            return
-                        } else {
-                            self.noteDiagnostic("セッション奪取失敗（見張り継続）")
-                            quietStreak = 0
-                            self.startKeepAliveIfNeeded()
-                        }
-                    }
-                } else {
-                    quietStreak = 0
-                }
+            let item = streamPlayer.currentItem
+            let itemStatus: String
+            switch item?.status {
+            case .readyToPlay: itemStatus = "ready"
+            case .failed: itemStatus = "failed"
+            case .unknown: itemStatus = "unknown"
+            case nil: itemStatus = "none"
+            @unknown default: itemStatus = "other"
             }
+            let reason = streamPlayer.reasonForWaitingToPlay?.rawValue ?? "-"
+            let err = item?.error?.localizedDescription ?? "-"
+            return "実状態 tcs=\(status) reason=\(reason) item=\(itemStatus) err=\(err) pos=\(Int(currentTime))"
         }
+        if let player {
+            return "実状態 localPlaying=\(player.isPlaying) pos=\(Int(currentTime))"
+        }
+        return "実状態 プレイヤーなし pos=\(Int(currentTime))"
     }
 
-    private func stopInterruptionWatch() {
-        interruptionWatchTask?.cancel()
-        interruptionWatchTask = nil
-        stopKeepAliveIfNeeded()
+    /// 実際に音が出ている／出ようとしているか（実績基準の判定用）。
+    /// 割り込み開始通知はシステムが止めた後に来ることがあるため、
+    /// 直近の位置進行も実績として数える
+    private var hasPlaybackEvidence: Bool {
+        if positionRecentlyAdvanced { return true }
+        if let streamPlayer {
+            return streamPlayer.timeControlStatus == .playing
+                || (wantsPlay
+                    && streamPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        }
+        return player?.isPlaying ?? false
     }
 
-    /// 割り込み開始の共通処理。既に割り込み中なら記録済みの
-    /// wasPlayingBeforeInterruptionを上書きしない（trueをfalseで潰さない）。
+    /// 割り込み開始（標準形 v0.52）。実再生実績を記録してrate=0を
+    /// 公開するだけ。カテゴリ変更・deactivate・無音再生はしない。
+    /// 既に割り込み中なら記録済みのwasPlayingを上書きしない。
     private func beginInterruption(source: String) {
         var viaRemotePause = false
         if !isInterrupted {
-            wasPlayingBeforeInterruption = wantsPlay
+            wasPlayingBeforeInterruption = hasPlaybackEvidence
             // 直近のリモート一時停止（他アプリ再生時にiOSが送るpauseCommand）
-            // の直後なら、その時再生中だったものとして扱う（v0.47）
+            // の直後なら、その時再生中だったものとして扱う
             if let remotePauseAt,
                Date().timeIntervalSince(remotePauseAt) <= 3,
                remotePauseWasPlaying {
@@ -396,55 +283,97 @@ final class PlayerManager: NSObject, ObservableObject {
             }
             remotePauseAt = nil
             remotePauseWasPlaying = false
-        } else if wantsPlay {
-            // 二重開始（interruption＋hint等）でも記録を潰さない
-            wasPlayingBeforeInterruption = true
+            interruptionBeganAt = Date()
         }
-        // 開始のたびに再開済みフラグを戻す。前回のtrueが残ると
-        // 終了通知が早期returnして割り込み状態が固まる（v0.50）
         interruptionResumeDone = false
         sessionActivatedForPlayback = false
         isInterrupted = true
-        noteDiagnostic("\(source)開始\(wasPlayingBeforeInterruption ? "・再生中だった" : "")\(viaRemotePause ? "（リモート一時停止直後）" : "")")
-        startInterruptionWatchIfNeeded()
+        noteDiagnostic("\(source)開始\(wasPlayingBeforeInterruption ? "・再生中だった" : "")\(viaRemotePause ? "（リモート一時停止直後）" : "") \(playerStateSummary)")
         syncPlaybackState()
         updateNowPlayingInfo()
     }
 
-    /// 割り込み終了後の自動再開の共通処理。interruption .endedと
-    /// secondary audio hint .endの両方から呼ばれるが、再開済みなら
-    /// 何もしない（冪等）。自分で一時停止していた場合は再開しない。
-    private func resumeAfterInterruption(source: String, detail: String = "") {
+    /// 割り込み終了（標準形 v0.52）。shouldResumeがあり、割り込み前に
+    /// 再生中で、意図が維持され、10分以内なら再開する。
+    /// shouldResumeなし・期限切れ・自分で止めていた場合は再開せず意図を落とす。
+    /// 再開後は実状態を検証し、鳴っていなければ段階復旧へ進む。
+    private func handleInterruptionEnded(shouldResume: Bool) {
         if interruptionResumeDone {
-            // 終了通知の二重・単独到着でも割り込み状態を残留させない
-            stopInterruptionWatch()
             isInterrupted = false
-            noteDiagnostic("\(source)終了（再開済みのため無視）\(detail)")
+            noteDiagnostic("割り込み終了（再開済みのため無視 shouldResume=\(shouldResume)）")
             syncPlaybackState()
             updateNowPlayingInfo()
             return
         }
-        stopInterruptionWatch()
-        isInterrupted = false
         interruptionResumeDone = true
-        if wasPlayingBeforeInterruption {
-            wasPlayingBeforeInterruption = false
-            // shouldResumeの有無にかかわらず、割り込み前に再生中だったら戻す
-            wantsPlay = true
-            activateForPlayback(reason: "割り込み再開")
-            if let streamPlayer {
-                streamPlayer.playImmediately(atRate: 1.0)
-            } else if let player {
-                player.play()
-            }
-            // 抽出中（プレイヤー未生成）ならwantsPlayだけ戻し、生成時に開始する
-            resetStallTracking(position: currentTime)
-            noteDiagnostic("\(source)終了→自動再開\(detail)")
-        } else {
-            noteDiagnostic("\(source)終了（再生していなかったので再開なし）\(detail)")
+        isInterrupted = false
+        let expired = interruptionBeganAt.map {
+            Date().timeIntervalSince($0) > 10 * 60
+        } ?? false
+        let was = wasPlayingBeforeInterruption
+        wasPlayingBeforeInterruption = false
+        interruptionBeganAt = nil
+        guard shouldResume, was, wantsPlay, !expired else {
+            // 再開しない場合は意図も落とす。何時間も後に勝手に鳴らさない。
+            // ユーザーは再生ボタン1回で鳴らせる（トグルは実状態基準）
+            wantsPlay = false
+            noteDiagnostic("割り込み終了→再開なし（shouldResume=\(shouldResume) was=\(was) 期限切れ=\(expired)）\(playerStateSummary)")
+            syncPlaybackState()
+            updateNowPlayingInfo()
+            return
         }
+        guard activateForPlayback(reason: "割り込み再開") else {
+            wantsPlay = false
+            noteDiagnostic("割り込み終了→再開失敗（セッション有効化不可）\(playerStateSummary)")
+            syncPlaybackState()
+            updateNowPlayingInfo()
+            return
+        }
+        // バッファ確認済みの場合のみplayImmediately、それ以外はplay()で
+        // 要求を保持させる（automaticallyWaitsToMinimizeStalling=true前提）
+        if let streamPlayer {
+            if streamPlayer.currentItem?.isPlaybackLikelyToKeepUp == true {
+                streamPlayer.playImmediately(atRate: 1.0)
+            } else {
+                streamPlayer.play()
+            }
+        } else if let player {
+            player.play()
+        }
+        resetStallTracking(position: currentTime)
+        noteDiagnostic("割り込み終了→自動再開（shouldResume=true）\(playerStateSummary)")
         syncPlaybackState()
         updateNowPlayingInfo()
+        scheduleResumeVerification()
+    }
+
+    /// 再開検証（v0.52）。命令を出しただけでは成功とみなさず、
+    /// 1秒後・4秒後の実状態を記録する。failed／waiting継続で
+    /// 位置が進んでいなければ、位置保持のまま段階復旧（URL取り直し）へ。
+    private func scheduleResumeVerification() {
+        resumeVerifyTask?.cancel()
+        let trackID = current?.id
+        let startPosition = currentTime
+        resumeVerifyTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.current?.id == trackID, self.wantsPlay,
+                  !self.isInterrupted else { return }
+            self.noteDiagnostic("再開検証1秒後 \(self.playerStateSummary)")
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, self.current?.id == trackID,
+                  self.wantsPlay, !self.isInterrupted else { return }
+            self.noteDiagnostic("再開検証4秒後 \(self.playerStateSummary)")
+            let itemFailed = self.streamPlayer?.currentItem?.status == .failed
+            let advanced = self.currentTime > startPosition + 0.5
+                || self.positionRecentlyAdvanced
+            if itemFailed || (!advanced && self.streamPlayer != nil
+                              && self.current.map({ self.isEffectivelyStreaming($0) }) == true) {
+                self.stallRecoveryStage = 1   // 次はURL取り直し段階から
+                self.recoverFromStall(position: self.currentTime,
+                                      itemFailed: itemFailed)
+            }
+        }
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -457,8 +386,7 @@ final class PlayerManager: NSObject, ObservableObject {
             let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
                 .contains(.shouldResume)
-            resumeAfterInterruption(source: "割り込み",
-                                    detail: "（shouldResume=\(shouldResume)）")
+            handleInterruptionEnded(shouldResume: shouldResume)
         @unknown default:
             break
         }
@@ -486,7 +414,7 @@ final class PlayerManager: NSObject, ObservableObject {
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
               reason == .oldDeviceUnavailable else { return }
         // イヤホン/Bluetoothが外れたらスピーカーで鳴り続けないよう一時停止。
-        // 割り込み状態も一括初期化して残留させない（v0.50）
+        // 意図と再開予約もクリアする（標準動作）
         let wasWantsPlay = wantsPlay
         wantsPlay = false
         resetInterruptionState()
@@ -762,13 +690,13 @@ final class PlayerManager: NSObject, ObservableObject {
     private func stopPlayback() {
         cancelCrossfade()
         wantsPlay = false
-        // 自分で止めた場合は割り込み終了でも自動再開しない。
-        // 割り込み状態・見張り・キープアライブを一括初期化（v0.50）
+        // 自分で止めた場合は割り込み終了でも自動再開しない
         resetInterruptionState()
         isPlaying = false
         isBuffering = false
         streamPlayer?.pause()
         player?.pause()
+        deactivateSessionForUserStop()
         updateNowPlayingInfo()
     }
 
@@ -824,7 +752,7 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func start(_ track: Track) {
-        // 旧曲の割り込み状態・見張り・キープアライブを引き継がない（v0.50）
+        // 旧曲の割り込み状態を引き継がない
         resetInterruptionState()
         if crossfadeStarting {
             crossfadeStarting = false
@@ -1058,8 +986,9 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 3)エラー表示。曲ごとに上限があり無限ループしない。
     /// 開始直後（0:00のまま）も同じ仕組みで拾う。
     private func checkStall(position t: Double) {
-        guard wantsPlay, !isInterrupted, let current,
-              isEffectivelyStreaming(current),
+        // ローカルファイルのAVPlayer再生も対象にする（v0.52）。
+        // 以前はストリーミング限定で、ローカル曲が止まっても復旧しなかった
+        guard wantsPlay, !isInterrupted, current != nil,
               streamPlayer?.currentItem != nil else { return }
         if t > stallLastPosition + 0.15 {
             stallLastPosition = t
@@ -1087,9 +1016,9 @@ final class PlayerManager: NSObject, ObservableObject {
         stallPosition = position
         isBuffering = true
         if stallRecoveryStage == 1 && !itemFailed {
-            noteDiagnostic("ストール検知（\(Int(position))秒付近）→再開試行")
+            noteDiagnostic("ストール検知（\(Int(position))秒付近）→再開試行 \(playerStateSummary)")
             activateForPlayback(reason: "ストール復旧")
-            streamPlayer?.playImmediately(atRate: 1.0)
+            streamPlayer?.play()
             resetStallTracking(position: position)
             return
         }
@@ -1110,6 +1039,9 @@ final class PlayerManager: NSObject, ObservableObject {
                             loudnessLUFS: fresh.primary.loudnessLUFS ?? track.loudnessLUFS)
                     } else if let string = track.streamURLString,
                               let url = URL(string: string) {
+                        self.playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)
+                    } else if let url = self.localFileURL(for: track) {
+                        // ローカル曲はアイテムを作り直して同じ位置から
                         self.playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)
                     } else {
                         throw NSError(domain: "MyMusic", code: 6,
@@ -1156,18 +1088,17 @@ final class PlayerManager: NSObject, ObservableObject {
         currentStreamAsset = asset
         tapAttached = false
         refreshVolumeGain()   // 音量統一/EQがONの時だけタップを装着する
-        // 先読みは15秒分確保する（回線の一瞬の落ち込みで止まらないように）。
-        // 開始はplayImmediatelyで即鳴らすので、バッファ待ちで開始は遅くならない
+        // 先読みは15秒分確保する（回線の一瞬の落ち込みで止まらないように）
         item.preferredForwardBufferDuration = forwardBuffer
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         // AVPlayerを使い回す（毎回新規生成の初期化コストを避ける）
         let avPlayer = streamPlayer ?? AVPlayer()
         avPlayer.volume = crossfadeInVolume
         avPlayer.replaceCurrentItem(with: item)
-        // バッファ待ちで再開を遅らせる設定は使わない（v0.42でtrueにしたら
-        // 音が鳴っていても「バッファ待ち」評価が長く続き、読み込み中表示が
-        // 消えなくなった）。止まった時の復旧は自前のストール復旧が担う
-        avPlayer.automaticallyWaitsToMinimizeStalling = false
+        // true（標準、v0.52）。falseだとバッファ空の再生要求が公式仕様
+        // どおり捨てられ、再開命令が無言で空振りする。スピナー表示は
+        // 実位置ベースなので、waiting評価が続いても表示は消える
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
         stallLastPosition = -1
         stallLastAdvanceAt = Date()
         displayLastPosition = -1
@@ -1186,17 +1117,16 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         if wantsPlay {
             activateForPlayback(reason: "ストリーム開始")
-            avPlayer.playImmediately(atRate: 1.0)
+            avPlayer.play()
         }
         return item
     }
 
     /// tickで実位置を受け取り、「実際に進んでいるか」を表示用に記録する。
     /// シークの跳びは前進として数えない。
-    /// 位置が進んでいることを根拠に割り込み状態・見張り・キープアライブを
-    /// 解除してはいけない（v0.51で削除）。割り込み開始直後は止まる直前の
-    /// 位置進行が残っており、同じ秒に解除すると再開の仕組みが全部死ぬ
-    /// ことが実機ログで確認された。
+    /// 位置が進んでいることを根拠に割り込み状態を解除してはいけない。
+    /// 割り込み開始直後は止まる直前の位置進行が残っている（実機確認済み）。
+    /// ここは表示判定と実績記録だけに使う。
     private func notePositionForDisplay(_ t: Double) {
         if displayLastPosition >= 0,
            t > displayLastPosition + 0.1, t < displayLastPosition + 2 {
@@ -1229,12 +1159,8 @@ final class PlayerManager: NSObject, ObservableObject {
     /// ただしスピナー（isBuffering）は実位置ベース：位置が実際に進んでいる
     /// 間は、内部状態が「バッファ待ち」でも読み込み中表示を出さない。
     private func syncPlaybackState() {
-        if isInterrupted && wantsPlay && !positionRecentlyAdvanced {
-            // 割り込み中は「再生したい状態」のまま表示し、終了時に自動再開する
-            isPlaying = true
-            isBuffering = true
-            return
-        }
+        // 割り込み中も実状態どおり表示する（v0.52）。意図（wantsPlay）と
+        // 表示を混ぜると、止まっているのに再生中表示になる
         if let streamPlayer {
             switch streamPlayer.timeControlStatus {
             case .playing:
@@ -1415,36 +1341,42 @@ final class PlayerManager: NSObject, ObservableObject {
         performToggle()
     }
 
+    /// トグルは意図の反転ではなく実状態で決める（v0.52）。
+    /// 意図trueなのに止まっているズレ状態で押されたら「再生」として扱い、
+    /// 1回で鳴るようにする（二度押し問題の解消）
     private func performToggle() {
-        wantsPlay.toggle()
-        if wantsPlay {
-            // 手動再生：見張り再開ではなく、割り込み状態を初期化して
-            // セッション正常化（mix解除）してから鳴らす（v0.50）。
-            // mixのまま再生するとNow Playing所有者になれず、
-            // ホームに戻ると再生中表示が消える
+        let extracting = streamPlayer == nil && player == nil
+            && current.map { isEffectivelyStreaming($0) } == true
+        let waiting = streamPlayer?.timeControlStatus
+            == .waitingToPlayAtSpecifiedRate
+        let shouldPause = isActuallyPlaying
+            || (wantsPlay && waiting)
+            || (wantsPlay && extracting)
+        if shouldPause {
+            wantsPlay = false
+            wasPlayingBeforeInterruption = false
+            cancelCrossfade()
+            streamPlayer?.pause()
+            player?.pause()
+            deactivateSessionForUserStop()
+        } else {
+            wantsPlay = true
             resetInterruptionState()
             activateForPlayback(reason: "手動再生")
             resetStallTracking(position: currentTime)
-        } else {
-            // 自分で止めたら再開記録を消し、見張りも止める
-            wasPlayingBeforeInterruption = false
-            stopInterruptionWatch()
-            cancelCrossfade()
-        }
-        if let streamPlayer {
-            if wantsPlay {
-                streamPlayer.playImmediately(atRate: 1.0)
-            } else {
-                streamPlayer.pause()
+            if let streamPlayer {
+                if streamPlayer.currentItem?.isPlaybackLikelyToKeepUp == true {
+                    streamPlayer.playImmediately(atRate: 1.0)
+                } else {
+                    streamPlayer.play()
+                }
+            } else if let player {
+                player.play()
             }
-        } else if let player {
-            if wantsPlay { player.play() } else { player.pause() }
+            // 抽出中（プレイヤー未生成）ならwantsPlayだけ戻し、生成時に開始する
         }
-        // 抽出中（streamPlayer未生成）でもwantsPlayだけ切り替わり、
-        // 生成時にその状態で開始する
         syncPlaybackState()
-        if streamPlayer == nil, player == nil,
-           let current, isEffectivelyStreaming(current) {
+        if extracting {
             isPlaying = wantsPlay
             isBuffering = wantsPlay
         }
@@ -1610,28 +1542,27 @@ final class PlayerManager: NSObject, ObservableObject {
         if repeatMode == 2, let current { start(current) } else { next() }
     }
 
-    /// リモート一時停止（ロック画面/コントロールセンター操作のほか、
-    /// 他アプリ再生時にiOSが送ってくる）。記録してから止めることで、
-    /// 直後に割り込みが始まった場合に自動再開の対象にできる（v0.47）
+    /// リモート一時停止（ロック画面/コントロールセンター/イヤホン）。
+    /// 冪等：既に止まっていれば何もしない。再開予約はキャンセルする。
+    /// 割り込み直前に来た場合だけ、直後の割り込み開始で実績として
+    /// 引き継げるよう記録を残す（他アプリ再生時にiOSが送るpause対策）
     private func handleRemotePause() {
-        if isInterrupted {
-            // 割り込み中に来たpauseCommandは他アプリ起因とみなし、
-            // 再開記録・見張り・キープアライブを維持する（v0.50）。
-            // ここでperformToggleを通すとwasPlayingがfalseに潰れて
-            // 見張り全体が死ぬ
-            wantsPlay = false
+        let evidence = hasPlaybackEvidence
+        if !wantsPlay && !isActuallyPlaying && !isInterrupted { return }
+        if !isInterrupted {
             remotePauseAt = Date()
-            remotePauseWasPlaying = wasPlayingBeforeInterruption
-            noteDiagnostic("リモート一時停止を受信（割り込み中・再開記録維持）")
-            syncPlaybackState()
-            updateNowPlayingInfo()
-            return
+            remotePauseWasPlaying = evidence
         }
-        guard wantsPlay else { return }
-        remotePauseAt = Date()
-        remotePauseWasPlaying = true
-        performToggle()
-        noteDiagnostic("リモート一時停止を受信")
+        wantsPlay = false
+        wasPlayingBeforeInterruption = false
+        streamPlayer?.pause()
+        player?.pause()
+        if !isInterrupted {
+            deactivateSessionForUserStop()
+        }
+        noteDiagnostic("リモート一時停止を受信（再開予約キャンセル）")
+        syncPlaybackState()
+        updateNowPlayingInfo()
     }
 
     /// プレイヤーが実際に音を出しているか（リモート操作の判定用）
@@ -1642,20 +1573,21 @@ final class PlayerManager: NSObject, ObservableObject {
         return player?.isPlaying ?? false
     }
 
-    /// リモート再生（ロック画面/イヤホン）。wantsPlay=trueでも
-    /// 割り込み中で音が止まっている場合は、正常化して再生し直す（v0.50）
+    /// リモート再生（ロック画面/イヤホン）。冪等：実際に鳴っていれば
+    /// 何もしない（決してトグルしない）。止まっていれば意図を立てて鳴らす
     private func handleRemotePlay() {
         noteDiagnostic("リモート再生を受信")
         if isActuallyPlaying, wantsPlay, !isInterrupted { return }
-        if !wantsPlay {
-            toggle()
-            return
-        }
+        wantsPlay = true
         resetInterruptionState()
         activateForPlayback(reason: "リモート再生")
         resetStallTracking(position: currentTime)
         if let streamPlayer {
-            streamPlayer.playImmediately(atRate: 1.0)
+            if streamPlayer.currentItem?.isPlaybackLikelyToKeepUp == true {
+                streamPlayer.playImmediately(atRate: 1.0)
+            } else {
+                streamPlayer.play()
+            }
         } else if let player {
             player.play()
         }
@@ -1673,11 +1605,8 @@ final class PlayerManager: NSObject, ObservableObject {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                if self.isActuallyPlaying || (self.wantsPlay && !self.isInterrupted) {
-                    self.toggle()
-                } else {
-                    self.handleRemotePlay()
-                }
+                // 実状態基準のトグル（performToggle側で判定する）
+                self.toggle()
             }
             return .success
         }
@@ -1708,8 +1637,9 @@ final class PlayerManager: NSObject, ObservableObject {
             MPMediaItemPropertyAlbumTitle: current.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            // 割り込み中・一時停止中はrate=0で正直に申告する（v0.50）
-            MPNowPlayingInfoPropertyPlaybackRate: (isPlaying && !isInterrupted) ? 1.0 : 0.0,
+            // 実際に鳴っている時だけrate=1で正直に申告する（v0.52）。
+            // waiting・割り込み中・一時停止中は0
+            MPNowPlayingInfoPropertyPlaybackRate: isActuallyPlaying ? 1.0 : 0.0,
         ]
         // ジャケットは縮小デコード済みキャッシュから（原寸デコードを繰り返さない）
         if let image = LibraryStore.shared.artworkImage(for: current, maxPixel: 512) {
@@ -1717,10 +1647,10 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState =
-            (isPlaying && !isInterrupted) ? .playing : .paused
+            isActuallyPlaying ? .playing : .paused
         LiveActivityManager.shared.update(
             title: current.title, artist: current.artist,
-            isPlaying: isPlaying, position: currentTime, duration: duration)
+            isPlaying: isActuallyPlaying, position: currentTime, duration: duration)
     }
 
     // MARK: - クロスフェード / ギャップレス
