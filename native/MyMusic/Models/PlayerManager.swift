@@ -148,7 +148,7 @@ final class PlayerManager: NSObject, ObservableObject {
             Task { @MainActor in self?.handleInterruption(note) }
         })
         audioSessionObservers.append(center.addObserver(
-            forName: AVAudioSession.secondaryAudioShouldBeSilencedHintNotification,
+            forName: AVAudioSession.silenceSecondaryAudioHintNotification,
             object: session, queue: .main) { [weak self] note in
             Task { @MainActor in self?.handleSecondaryAudioHint(note) }
         })
@@ -217,8 +217,8 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func handleSecondaryAudioHint(_ note: Notification) {
-        guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? NSNumber,
-              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw.intValue) else { return }
+        guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
+              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
         switch type {
         case .begin:
             beginInterruption(source: "他アプリ再生（secondary audio hint）")
