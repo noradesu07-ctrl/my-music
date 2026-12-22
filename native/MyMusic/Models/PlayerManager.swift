@@ -79,6 +79,11 @@ final class PlayerManager: NSObject, ObservableObject {
     /// ある（YouTube PiPを×で閉じた場合等）ため、割り込み中は
     /// isOtherAudioPlaying等を定期確認し、音が止んだら自前で再開する
     private var interruptionWatchTask: Task<Void, Never>?
+    /// 無音キープアライブ（v0.49）。割り込み中は音が流れていないと
+    /// iOSにアプリを凍結され、見張りTask自体が止まる。mixWithOthersで
+    /// 無音ループを流して凍結を防ぎ、他アプリが止んだらカテゴリを
+    /// 通常に戻してsetActive(true)で主導権を奪って再開する
+    private var keepAlivePlayer: AVAudioPlayer?
     // ストール（再生中なのに位置が進まない）検知・復旧
     private var stallLastPosition: Double = 0
     private var stallLastAdvanceAt = Date()
@@ -189,14 +194,79 @@ final class PlayerManager: NSObject, ObservableObject {
         resumeAfterInterruption(source: "見張り（前面復帰）")
     }
 
+    /// 無音キープアライブ開始。メモリ上で生成した無音WAVを
+    /// mixWithOthersでループ再生し、他アプリと競合せずに凍結を防ぐ
+    private func startKeepAliveIfNeeded() {
+        guard keepAlivePlayer == nil, isInterrupted,
+              wasPlayingBeforeInterruption else { return }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default,
+                                    options: [.mixWithOthers])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(data: Self.silentWAVData())
+            player.numberOfLoops = -1
+            player.volume = 1
+            player.prepareToPlay()
+            if player.play() {
+                keepAlivePlayer = player
+                noteDiagnostic("キープアライブ開始（無音ループ）")
+            } else {
+                noteDiagnostic("キープアライブ開始失敗（play不可）")
+                try? session.setCategory(.playback, mode: .default)
+            }
+        } catch {
+            noteDiagnostic("キープアライブ開始失敗：\(error.localizedDescription)")
+            try? session.setCategory(.playback, mode: .default)
+        }
+    }
+
+    /// キープアライブ停止＋カテゴリを通常（mixなし）に戻す。
+    /// 動いていなければ何もしない（通常再生のカテゴリに触らない）
+    private func stopKeepAliveIfNeeded() {
+        guard keepAlivePlayer != nil else { return }
+        keepAlivePlayer?.stop()
+        keepAlivePlayer = nil
+        try? AVAudioSession.sharedInstance()
+            .setCategory(.playback, mode: .default)
+        noteDiagnostic("キープアライブ停止")
+    }
+
+    /// 1秒の無音WAV（8kHz/16bit/mono）をメモリ上で生成する
+    private static func silentWAVData() -> Data {
+        let sampleRate = 8000
+        let dataSize = sampleRate * 2
+        var data = Data()
+        func appendString(_ str: String) { data.append(str.data(using: .ascii)!) }
+        func appendUInt32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendUInt16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        appendString("RIFF"); appendUInt32(UInt32(36 + dataSize))
+        appendString("WAVEfmt "); appendUInt32(16)
+        appendUInt16(1); appendUInt16(1)               // PCM, mono
+        appendUInt32(UInt32(sampleRate)); appendUInt32(UInt32(sampleRate * 2))
+        appendUInt16(2); appendUInt16(16)              // blockAlign, bits
+        appendString("data"); appendUInt32(UInt32(dataSize))
+        data.append(Data(count: dataSize))             // 全サンプル0=無音
+        return data
+    }
+
     /// 割り込み中の見張り開始。二重起動しない。30分で打ち切る
     private func startInterruptionWatchIfNeeded() {
+        startKeepAliveIfNeeded()
         guard interruptionWatchTask == nil,
               isInterrupted, wasPlayingBeforeInterruption else { return }
         noteDiagnostic("見張り開始（他アプリの音が止んだら再開）")
         interruptionWatchTask = Task { @MainActor [weak self] in
             let deadline = Date().addingTimeInterval(30 * 60)
             var quietStreak = 0
+            var lastOther: Bool? = nil
+            var lastHint: Bool? = nil
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let self, !Task.isCancelled else { return }
@@ -204,21 +274,42 @@ final class PlayerManager: NSObject, ObservableObject {
                 guard self.isInterrupted, self.wasPlayingBeforeInterruption,
                       !self.interruptionResumeDone else {
                     self.interruptionWatchTask = nil
+                    self.stopKeepAliveIfNeeded()
                     return
                 }
                 if Date() >= deadline {
                     self.noteDiagnostic("見張り終了（30分経過）")
                     self.interruptionWatchTask = nil
+                    self.stopKeepAliveIfNeeded()
                     return
                 }
+                // 判定値が変わったら診断に残す（実機切り分け用）
+                let session = AVAudioSession.sharedInstance()
+                let other = session.isOtherAudioPlaying
+                let hint = session.secondaryAudioShouldBeSilencedHint
+                if other != lastOther || hint != lastHint {
+                    lastOther = other; lastHint = hint
+                    self.noteDiagnostic("見張り判定 otherAudio=\(other) hint=\(hint)")
+                }
                 // 割り込み直後の一瞬の無音で誤って再開しないよう、
-                // 連続2回（約3秒）静かだったら再開する
-                if self.otherAudioIsQuiet {
+                // 連続2回（約3秒）静かだったら主導権を奪って再開する
+                if !other && !hint {
                     quietStreak += 1
                     if quietStreak >= 2 {
-                        self.interruptionWatchTask = nil
-                        self.resumeAfterInterruption(source: "見張り")
-                        return
+                        // キープアライブ停止でカテゴリが通常に戻る。
+                        // 非mixableでsetActiveし、他アプリから主導権を奪う
+                        self.stopKeepAliveIfNeeded()
+                        do {
+                            try AVAudioSession.sharedInstance().setActive(true)
+                            self.noteDiagnostic("セッション奪取成功")
+                            self.interruptionWatchTask = nil
+                            self.resumeAfterInterruption(source: "見張り")
+                            return
+                        } catch {
+                            self.noteDiagnostic("セッション奪取失敗：\(error.localizedDescription)（見張り継続）")
+                            quietStreak = 0
+                            self.startKeepAliveIfNeeded()
+                        }
                     }
                 } else {
                     quietStreak = 0
@@ -230,6 +321,7 @@ final class PlayerManager: NSObject, ObservableObject {
     private func stopInterruptionWatch() {
         interruptionWatchTask?.cancel()
         interruptionWatchTask = nil
+        stopKeepAliveIfNeeded()
     }
 
     /// 割り込み開始の共通処理。既に割り込み中なら記録済みの
@@ -269,7 +361,11 @@ final class PlayerManager: NSObject, ObservableObject {
             // shouldResumeの有無にかかわらず、割り込み前に再生中だったら戻す
             wantsPlay = true
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try? AVAudioSession.sharedInstance().setActive(true)
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                noteDiagnostic("再開時のセッション有効化失敗：\(error.localizedDescription)")
+            }
             if let streamPlayer {
                 streamPlayer.playImmediately(atRate: 1.0)
             } else if let player {
@@ -594,6 +690,7 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func stopPlayback() {
         cancelCrossfade()
+        stopInterruptionWatch()
         wantsPlay = false
         // 自分で止めた場合は割り込み終了でも自動再開しない
         wasPlayingBeforeInterruption = false
