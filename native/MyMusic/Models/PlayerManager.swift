@@ -217,8 +217,8 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func handleSecondaryAudioHint(_ note: Notification) {
-        guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
-              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
+        guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? NSNumber,
+              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw.intValue) else { return }
         switch type {
         case .begin:
             beginInterruption(source: "他アプリ再生（secondary audio hint）")
