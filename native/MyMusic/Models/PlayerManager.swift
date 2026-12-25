@@ -779,6 +779,7 @@ final class PlayerManager: NSObject, ObservableObject {
         if track.isStreaming { return true }
         guard track.fileName != nil, localFileURL(for: track) == nil else { return false }
         return track.streamVideoID != nil || track.streamURLString != nil
+            || track.soundCloudTrackID != nil
             || track.spotifyURI != nil || track.qobuzTrackID != nil
         // qobuzTrackIDのみの旧曲は再生時にYTMで探して紐付ける（互換）
     }
@@ -960,9 +961,9 @@ final class PlayerManager: NSObject, ObservableObject {
     private func startStream(_ originalTrack: Track) async {
         var track = originalTrack
         // 音源未解決の曲（Spotify取り込み・日本のトップソング・旧バージョンの曲）は
-        // 再生時にYTMで探して紐付ける
-        if track.streamVideoID == nil,
-           track.streamURLString == nil {
+        // 再生時にYTMで探して紐付ける。YTMに無ければ最終フォールバックとして
+        // SoundCloudを探す（試聴30秒よりフル尺を優先、v0.54）
+        if track.streamVideoID == nil, track.soundCloudTrackID == nil {
             if let songs = try? await YouTubeMusicService.searchSongs(
                 query: "\(track.title) \(track.artist)"),
                let song = UnifiedSearch.bestMatch(
@@ -971,6 +972,13 @@ final class PlayerManager: NSObject, ObservableObject {
                 fields: { ($0.title, $0.artist, $0.duration) }) {
                 track.streamVideoID = song.videoID
                 if track.duration <= 0 { track.duration = song.duration }
+            } else if let hit = await SoundCloudService.searchAndMatch(
+                title: track.title, artist: track.artist, duration: track.duration) {
+                track.soundCloudTrackID = hit.id
+                if track.duration <= 0 { track.duration = hit.duration }
+                noteDiagnostic("YTMに無いためSoundCloudで再生（\(track.title)）")
+            }
+            if track.streamVideoID != nil || track.soundCloudTrackID != nil {
                 if current?.id == track.id {
                     current = track
                     if duration <= 0 { duration = track.duration }
@@ -983,16 +991,22 @@ final class PlayerManager: NSObject, ObservableObject {
         do {
             let primary: YouTubeService.StreamChoice?
             let directURL: URL?
+            var qualityLabel = ""
             if let videoID = track.streamVideoID {
                 let choices = try await YouTubeService.playbackChoices(videoID: videoID)
                 primary = choices.primary
                 directURL = nil
+            } else if let scID = track.soundCloudTrackID {
+                primary = nil
+                directURL = try await SoundCloudService.resolvePlaybackURL(trackID: scID)
+                qualityLabel = "SoundCloud"
             } else if let string = track.streamURLString, let direct = URL(string: string) {
                 primary = nil
                 directURL = direct
             } else {
                 throw NSError(domain: "MyMusic", code: 4,
-                              userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
+                              userInfo: [NSLocalizedDescriptionKey:
+                                "この曲はYouTube MusicにもSoundCloudにもありませんでした"])
             }
             guard !Task.isCancelled, current?.id == track.id else { return }
             markTiming(primary != nil ? "YTM抽出" : "抽出")
@@ -1000,10 +1014,12 @@ final class PlayerManager: NSObject, ObservableObject {
                 throw NSError(domain: "MyMusic", code: 5,
                               userInfo: [NSLocalizedDescriptionKey: "再生URLがありません"])
             }
-            streamQualityLabel = primary?.label ?? ""
+            streamQualityLabel = primary?.label ?? qualityLabel
             playStreamItem(url: url, userAgent: primary?.userAgent,
                            loudnessLUFS: primary?.loudnessLUFS ?? track.loudnessLUFS)
-            if track.streamVideoID != nil { onPlay?(track) }
+            if track.streamVideoID != nil || track.soundCloudTrackID != nil {
+                onPlay?(track)
+            }
             syncPlaybackState()
             updateNowPlayingInfo()
         } catch {
@@ -1069,6 +1085,11 @@ final class PlayerManager: NSObject, ObservableObject {
                             url: fresh.primary.url,
                             userAgent: fresh.primary.userAgent,
                             loudnessLUFS: fresh.primary.loudnessLUFS ?? track.loudnessLUFS)
+                    } else if let scID = track.soundCloudTrackID {
+                        // SoundCloudのHLS URLは期限があるため解決し直す
+                        let url = try await SoundCloudService.resolvePlaybackURL(trackID: scID)
+                        guard self.current?.id == track.id, self.wantsPlay else { return }
+                        self.playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)
                     } else if let string = track.streamURLString,
                               let url = URL(string: string) {
                         self.playStreamItem(url: url, loudnessLUFS: track.loudnessLUFS)

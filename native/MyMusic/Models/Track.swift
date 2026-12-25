@@ -28,6 +28,7 @@ struct Track: Identifiable, Codable, Hashable {
     var itunesTrackID: Int? = nil        // iTunes JP検索候補（タグ持ち回し用）
     var loudnessLUFS: Double? = nil      // 曲のラウドネス（音量統一用、YTM取り込み時に保存）
     var spotifyURI: String? = nil        // Spotifyプレイリスト取り込み元の曲URI（重複判定・再生時音源解決用）
+    var soundCloudTrackID: Int? = nil    // SoundCloud最終フォールバック音源（YTMに無い曲のみ、v0.54）
     /// ローカルファイルがあればダウンロード済み（オフライン再生可）として扱う。
     /// Spotify取り込み曲はダウンロード後もstreamVideoID/spotifyURIが残るため、
     /// ファイルの有無を見ないと永久にストリーミング扱いになってしまう。
@@ -36,6 +37,7 @@ struct Track: Identifiable, Codable, Hashable {
     var isStreaming: Bool { fileName == nil }
     var sourceLabel: String {
         if streamVideoID != nil { return "YouTube Music" }
+        if soundCloudTrackID != nil { return "SoundCloud" }
         if streamURLString != nil { return "iTunes試聴（30秒）" }
         if spotifyURI != nil { return "Spotifyから取り込み" }
         return "ライブラリ"
@@ -54,7 +56,7 @@ struct Track: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, year, trackNumber, fileName, artworkFileName
         case duration, lyrics, plainLyrics, lyricOffset, liked, playCount, lastPlayedAt
-        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID, itunesTrackID, loudnessLUFS, spotifyURI
+        case addedAt, sourceURL, hue, streamVideoID, streamURLString, artworkURLString, qobuzTrackID, itunesTrackID, loudnessLUFS, spotifyURI, soundCloudTrackID
     }
 
     init(id: UUID = UUID(), title: String, artist: String, album: String = "",
@@ -101,6 +103,7 @@ struct Track: Identifiable, Codable, Hashable {
         itunesTrackID = try c.decodeIfPresent(Int.self, forKey: .itunesTrackID)
         loudnessLUFS = try c.decodeIfPresent(Double.self, forKey: .loudnessLUFS)
         spotifyURI = try c.decodeIfPresent(String.self, forKey: .spotifyURI)
+        soundCloudTrackID = try c.decodeIfPresent(Int.self, forKey: .soundCloudTrackID)
     }
 }
 

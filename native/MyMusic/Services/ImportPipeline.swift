@@ -65,6 +65,7 @@ final class ImportPipeline: ObservableObject {
 
     /// ライブラリ追加（YouTube Musicから保存する）。
     /// 音源未解決の曲（日本のトップソング等）は先にYTMで探して紐付ける。
+    /// YTMに無ければ最終フォールバックとしてSoundCloudから保存する（v0.54）。
     func startStreaming(_ track: Track) async {
         var track = track
         if track.streamVideoID == nil {
@@ -78,12 +79,103 @@ final class ImportPipeline: ObservableObject {
                 if track.duration <= 0 { track.duration = song.duration }
             }
         }
-        guard let videoID = track.streamVideoID else {
-            errorMessage = "この曲はYouTube Musicにありません"
+        if let videoID = track.streamVideoID {
+            await startYouTube(urlString: "https://www.youtube.com/watch?v=\(videoID)",
+                               known: track)
             return
         }
-        await startYouTube(urlString: "https://www.youtube.com/watch?v=\(videoID)",
-                           known: track)
+        // SoundCloud最終フォールバック
+        if track.soundCloudTrackID == nil,
+           let hit = await SoundCloudService.searchAndMatch(
+            title: track.title, artist: track.artist, duration: track.duration) {
+            track.soundCloudTrackID = hit.id
+            if track.duration <= 0 { track.duration = hit.duration }
+            if track.artworkURLString == nil {
+                track.artworkURLString = hit.artworkURLString
+            }
+        }
+        guard let scID = track.soundCloudTrackID else {
+            errorMessage = "この曲はYouTube MusicにもSoundCloudにもありません"
+            return
+        }
+        await startSoundCloud(trackID: scID, known: track)
+    }
+
+    /// SoundCloudのHLSをm4aへ書き出して通常の取り込み経路（候補・歌詞・
+    /// 確認シート）に乗せる。
+    private func startSoundCloud(trackID: Int, known track: Track) async {
+        errorMessage = nil
+        ImportNotifications.requestPermission()
+        var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "soundcloud-import") {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
+        }
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+        do {
+            step = .downloading
+            progress = 0
+            let hlsURL = try await SoundCloudService.resolvePlaybackURL(trackID: trackID)
+            let documents = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask)[0]
+            let fileURL = documents.appendingPathComponent(
+                "sc-\(trackID)-\(UUID().uuidString.prefix(8)).m4a")
+            try await exportHLS(hlsURL, to: fileURL)
+            progress = 1
+            importQualityLabel = "SoundCloud AAC 96kbps"
+            await prepare(fileURL: fileURL, title: track.title, artist: track.artist,
+                          album: track.album,
+                          sourceURL: "https://soundcloud.com/tracks/\(trackID)",
+                          year: track.year,
+                          artworkURL: track.artworkURLString.flatMap(URL.init(string:)),
+                          usePresetTags: true,
+                          skipAutoTrim: true,
+                          genre: track.genre,
+                          trackNumber: track.trackNumber,
+                          presetCandidate: presetCandidate(from: track),
+                          soundCloudTrackID: trackID)
+            if let pending = pendingTrack {
+                ImportNotifications.notifyDownloadReady(title: pending.title)
+            }
+        } catch {
+            step = .idle
+            errorMessage = "SoundCloudからの保存に失敗しました：\(error.localizedDescription)"
+        }
+    }
+
+    /// HLS（aac_96k）をm4aファイルへ書き出す
+    private func exportHLS(_ url: URL, to fileURL: URL) async throws {
+        let asset = AVURLAsset(url: url)
+        guard let session = AVAssetExportSession(
+            asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw NSError(domain: "MyMusic", code: 7,
+                          userInfo: [NSLocalizedDescriptionKey:
+                            "この形式は保存できませんでした"])
+        }
+        session.outputURL = fileURL
+        session.outputFileType = .m4a
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            session.exportAsynchronously {
+                switch session.status {
+                case .completed:
+                    cont.resume()
+                case .cancelled:
+                    cont.resume(throwing: NSError(
+                        domain: "MyMusic", code: 8,
+                        userInfo: [NSLocalizedDescriptionKey: "保存がキャンセルされました"]))
+                default:
+                    cont.resume(throwing: session.error ?? NSError(
+                        domain: "MyMusic", code: 9,
+                        userInfo: [NSLocalizedDescriptionKey: "書き出しに失敗しました"]))
+                }
+            }
+        }
     }
 
     /// iTunes JP検索候補をTrackから復元（タグ再検索なしで持ち回す）
@@ -297,7 +389,8 @@ final class ImportPipeline: ObservableObject {
                          videoID: String? = nil, usePresetTags: Bool = false, skipAutoTrim: Bool = false,
                          genre: String = "", trackNumber: Int? = nil,
                          presetCandidate: MetadataCandidate? = nil,
-                         loudnessLUFS: Double? = nil) async {
+                         loudnessLUFS: Double? = nil,
+                         soundCloudTrackID: Int? = nil) async {
         let asset = AVURLAsset(url: fileURL)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         originalTitle = title
@@ -320,6 +413,7 @@ final class ImportPipeline: ObservableObject {
         track.artworkURLString = artworkURL?.absoluteString
         if let presetCandidate { track.itunesTrackID = presetCandidate.trackId }
         track.loudnessLUFS = loudnessLUFS
+        track.soundCloudTrackID = soundCloudTrackID
 
         // 候補検索と歌詞取得を並行（解析はファイル確定後）
         step = .searchingCandidates

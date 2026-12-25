@@ -18,6 +18,7 @@ enum UnifiedSearch {
         var badges: [String] {
             var b: [String] = []
             if track.streamVideoID != nil { b.append("YTM") }
+            else if track.soundCloudTrackID != nil { b.append("SoundCloud") }
             if b.isEmpty && track.streamURLString != nil { b.append("試聴") }
             return b
         }
@@ -27,7 +28,8 @@ enum UnifiedSearch {
                       ytm: [YouTubeMusicService.Song],
                       itunes: [MetadataCandidate],
                       spotify: [SpotifySearchService.STrack] = [],
-                      libraryArtists: Set<String> = []) -> [Result] {
+                      libraryArtists: Set<String> = [],
+                      soundcloud: [SoundCloudService.SCTrack] = []) -> [Result] {
         var usedYTM = Set<String>()
         var results: [Result] = []
 
@@ -70,6 +72,8 @@ enum UnifiedSearch {
             if let song { track.streamVideoID = song.videoID }
             if track.streamVideoID == nil {
                 track.streamURLString = apple?.previewURL?.absoluteString
+                // 最終フォールバック：YTMに無い曲だけSoundCloudを紐付ける
+                attachSoundCloud(to: &track, from: soundcloud)
             } else {
                 track.streamURLString = nil
             }
@@ -108,6 +112,7 @@ enum UnifiedSearch {
             if let song { track.streamVideoID = song.videoID }
             if track.streamVideoID == nil {
                 track.streamURLString = apple.previewURL?.absoluteString
+                attachSoundCloud(to: &track, from: soundcloud)
             } else {
                 track.streamURLString = nil
             }
@@ -179,6 +184,21 @@ enum UnifiedSearch {
                 if let song { out.append(song) }
             }
             return out
+        }
+    }
+
+    /// SoundCloud候補から厳しめ判定で一致した曲を紐付ける。
+    /// 試聴URLよりフル尺のSoundCloudを優先する（再生解決側でも同順）。
+    private static func attachSoundCloud(to track: inout Track,
+                                         from soundcloud: [SoundCloudService.SCTrack]) {
+        guard !soundcloud.isEmpty,
+              let hit = SoundCloudService.bestMatch(
+                in: soundcloud, title: track.title, artist: track.artist,
+                duration: track.duration) else { return }
+        track.soundCloudTrackID = hit.id
+        if track.duration <= 0 { track.duration = hit.duration }
+        if track.artworkURLString == nil || track.artworkURLString?.isEmpty == true {
+            track.artworkURLString = hit.artworkURLString
         }
     }
 

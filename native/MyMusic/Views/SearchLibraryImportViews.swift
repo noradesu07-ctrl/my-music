@@ -316,9 +316,16 @@ struct SearchView: View {
                         } label: {
                             Label("YouTube Musicで保存", systemImage: "arrow.down.circle")
                         }
+                    } else if result.track.soundCloudTrackID != nil {
+                        Button {
+                            Task { await pipeline.startStreaming(result.track) }
+                        } label: {
+                            Label("SoundCloudで保存", systemImage: "arrow.down.circle")
+                        }
                     } else {
                         Button {} label: {
-                            Label("YouTube Music：この曲にはありません", systemImage: "xmark.circle")
+                            Label("YouTube Music・SoundCloud：この曲にはありません",
+                                  systemImage: "xmark.circle")
                         }.disabled(true)
                     }
                 }
@@ -414,14 +421,45 @@ struct SearchView: View {
         let extra = await UnifiedSearch.enrichMissing(
             primary: primary, ytm: songs)
         guard !Task.isCancelled,
+              q == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !extra.isEmpty {
+            songs += extra.filter { e in !songs.contains { $0.videoID == e.videoID } }
+            unified = UnifiedSearch.merge(query: q, ytm: songs,
+                                          itunes: apple, spotify: spotify,
+                                          libraryArtists: artists)
+            searchCache[q] = unified
+            prefetchTop(unified)
+        }
+        // 最終フォールバック（v0.54）：上位でYTM音源が無い曲だけ
+        // SoundCloudを並行検索して紐付ける。表示を遅らせないよう
+        // スピナー停止後にバッジだけ後から更新する
+        let missing = Array(unified.prefix(12).filter {
+            $0.track.streamVideoID == nil && $0.track.soundCloudTrackID == nil
+        }.prefix(6))
+        guard !missing.isEmpty else { return }
+        let scTracks = await withTaskGroup(
+            of: SoundCloudService.SCTrack?.self) { group in
+            for result in missing {
+                group.addTask {
+                    await SoundCloudService.searchAndMatch(
+                        title: result.track.title, artist: result.track.artist,
+                        duration: result.track.duration)
+                }
+            }
+            var out: [SoundCloudService.SCTrack] = []
+            for await hit in group {
+                if let hit { out.append(hit) }
+            }
+            return out
+        }
+        guard !Task.isCancelled,
               q == query.trimmingCharacters(in: .whitespaces),
-              !extra.isEmpty else { return }
-        songs += extra.filter { e in !songs.contains { $0.videoID == e.videoID } }
+              !scTracks.isEmpty else { return }
         unified = UnifiedSearch.merge(query: q, ytm: songs,
                                       itunes: apple, spotify: spotify,
-                                      libraryArtists: artists)
+                                      libraryArtists: artists,
+                                      soundcloud: scTracks)
         searchCache[q] = unified
-        prefetchTop(unified)
     }
 
     /// 上位3曲のストリームURLを間隔を空けて先読みし、タップ→再生を即時にする。
