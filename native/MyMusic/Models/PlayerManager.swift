@@ -583,6 +583,38 @@ final class PlayerManager: NSObject, ObservableObject {
         start(upcoming[index])
     }
 
+    /// おすすめ曲をキューの末尾に足す（重複は除く）。足した曲数を返す。
+    @discardableResult
+    func appendToQueueEnd(_ tracks: [Track]) -> Int {
+        guard current != nil, !queue.isEmpty else { return 0 }
+        let existingIDs = Set(queue.map(\.id))
+        let existingKeys = Set(queue.map {
+            $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
+        })
+        let fresh = tracks.filter { track in
+            !existingIDs.contains(track.id)
+                && !existingKeys.contains(
+                    track.title.lowercased() + "\u{1}" + track.artist.lowercased())
+        }
+        queue.append(contentsOf: fresh)
+        return fresh.count
+    }
+
+    /// 指定曲を「次に再生」から外す（再生中の曲は外さない）
+    func removeFromUpcoming(_ tracks: [Track]) {
+        guard let current, let i = queue.firstIndex(of: current) else { return }
+        let ids = Set(tracks.map(\.id))
+        let keys = Set(tracks.map {
+            $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
+        })
+        let upcoming = queue.dropFirst(i + 1).filter { track in
+            !ids.contains(track.id)
+                && !keys.contains(
+                    track.title.lowercased() + "\u{1}" + track.artist.lowercased())
+        }
+        queue = Array(queue.prefix(i + 1)) + upcoming
+    }
+
     func clearUpcoming() {
         guard let current, let i = queue.firstIndex(of: current) else { return }
         queue = Array(queue.prefix(i + 1))
@@ -715,7 +747,7 @@ final class PlayerManager: NSObject, ObservableObject {
         lastTickPosition = position
     }
 
-    private func showQueueMessage(_ message: String) {
+    func showQueueMessage(_ message: String) {
         queueMessage = message
         queueMessageTask?.cancel()
         queueMessageTask = Task { @MainActor [weak self] in

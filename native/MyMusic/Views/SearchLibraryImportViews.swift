@@ -842,6 +842,7 @@ struct LibraryView: View {
                             } label: {
                                 Label("削除", systemImage: "trash")
                             }
+                            .tint(.red)
                             Button {
                                 Haptics.light()
                                 library.toggleLike(track)
@@ -1370,6 +1371,18 @@ struct PlaylistDetailView: View {
     var playlist: Playlist? = nil
     var isFavorites: Bool = false
     @State private var editMode: EditMode = .inactive
+    @AppStorage("enhanceEnabled") private var enhanceEnabled = true
+    @State private var enhanceSuggestions: [Track] = []
+
+    /// 再生キュー：プレイリスト曲＋（おすすめONなら）おすすめ曲を続きに
+    private var playQueue: [Track] {
+        guard playlist != nil, enhanceEnabled, !enhanceSuggestions.isEmpty
+        else { return currentTracks }
+        let keys = Set(currentTracks.map(RecommendationService.trackKey))
+        return currentTracks + enhanceSuggestions.filter {
+            !keys.contains(RecommendationService.trackKey($0))
+        }
+    }
 
     /// 並び替え・削除・お気に入り解除を即反映するため、実データから引く
     private var currentTracks: [Track] {
@@ -1383,7 +1396,7 @@ struct PlaylistDetailView: View {
             header
                 .plainRow()
             ForEach(currentTracks) { track in
-                Button { player.play(track, in: currentTracks) } label: {
+                Button { if editMode != .active { player.play(track, in: playQueue) } } label: {
                     TrackRow(track: track, isCurrent: player.current == track)
                 }
                 .buttonStyle(.plain)
@@ -1412,6 +1425,7 @@ struct PlaylistDetailView: View {
                         } label: {
                             Label("プレイリストから外す", systemImage: "minus.circle")
                         }
+                        .tint(.red)
                     } else if isFavorites {
                         Button(role: .destructive) {
                             Haptics.medium()
@@ -1419,6 +1433,7 @@ struct PlaylistDetailView: View {
                         } label: {
                             Label("お気に入りから外す", systemImage: "heart.slash")
                         }
+                        .tint(.red)
                     }
                 }
                 .contextMenu {
@@ -1436,7 +1451,9 @@ struct PlaylistDetailView: View {
                 library.moveInPlaylist(playlist, from: source, to: destination)
             }
             if let playlist {
-                PlaylistEnhanceSection(playlist: playlist)
+                PlaylistEnhanceSection(playlist: playlist,
+                                      enhanceEnabled: $enhanceEnabled,
+                                      suggestions: $enhanceSuggestions)
             }
         }
         .listStyle(.plain)
@@ -1477,7 +1494,7 @@ struct PlaylistDetailView: View {
                     Haptics.selection()
                     player.shuffle = true
                     if let first = currentTracks.randomElement() {
-                        player.play(first, in: currentTracks)
+                        player.play(first, in: playQueue)
                     }
                 } label: {
                     Image(systemName: "shuffle")
@@ -1490,7 +1507,7 @@ struct PlaylistDetailView: View {
                 Button {
                     Haptics.light()
                     if let first = currentTracks.first {
-                        player.play(first, in: currentTracks)
+                        player.play(first, in: playQueue)
                     }
                 } label: {
                     ZStack {

@@ -9,6 +9,7 @@ struct DiscoveryShelfView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerManager
     @State private var discoverMix: GeneratedMix? = nil
+    @State private var enrichedMixes: [String: GeneratedMix] = [:]
     @State private var radarAlbums: [AlbumInfo] = []
     @State private var loadedKey = ""
 
@@ -36,10 +37,12 @@ struct DiscoveryShelfView: View {
                     .foregroundStyle(.white)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
-                        ForEach(dailyMixes) { mix in mixCard(mix) }
-                        if let mix = discoverMix ?? localDiscover { mixCard(mix) }
+                        ForEach(dailyMixes) { mix in mixCard(enrichedMixes[mix.id] ?? mix) }
+                        if let mix = discoverMix ?? localDiscover {
+                            mixCard(enrichedMixes[mix.id] ?? mix)
+                        }
                         if !radarAlbums.isEmpty { radarCard }
-                        if let mix = daylist { mixCard(mix) }
+                        if let mix = daylist { mixCard(enrichedMixes[mix.id] ?? mix) }
                         if let mix = onRepeat { mixCard(mix) }
                         djCard
                         statsCard
@@ -60,24 +63,22 @@ struct DiscoveryShelfView: View {
         loadedKey = key
         guard AppSettings.canFetchRecommendations else { return }
 
-        if var mix = localDiscover,
-           let seed = library.recentlyPlayed.first
-            ?? library.history.first.map({ library.track(for: $0) }) {
-            let related = await YouTubeMusicService.radioTracks(for: seed)
-            let existing = Set(mix.tracks.map {
-                $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
-            })
-            let libraryTitles = Set(library.tracks.map {
-                $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
-            })
-            let fresh = related.filter { track in
-                let k = track.title.lowercased() + "\u{1}" + track.artist.lowercased()
-                return !existing.contains(k) && !libraryTitles.contains(k)
+        // Daily Mix / Discover Weekly / daylistにライブラリ外の曲を混ぜる
+        // （既知3割・新規7割）。On Repeatは定義上ライブラリ曲のみ。
+        let targets = dailyMixes + [localDiscover, daylist].compactMap { $0 }
+        await withTaskGroup(of: GeneratedMix?.self) { group in
+            for mix in targets where enrichedMixes[mix.id] == nil {
+                let libraryTracks = library.tracks
+                group.addTask {
+                    await RecommendationService.enrich(mix, libraryTracks: libraryTracks)
+                }
             }
-            if !fresh.isEmpty {
-                mix.tracks = Array((mix.tracks + fresh.prefix(10)).prefix(30))
-                discoverMix = mix
+            for await enriched in group {
+                if let enriched { enrichedMixes[enriched.id] = enriched }
             }
+        }
+        if let discover = localDiscover, let enriched = enrichedMixes[discover.id] {
+            discoverMix = enriched
         }
 
         var artistNames = library.followedArtists.map(\.name)
@@ -195,12 +196,17 @@ struct GeneratedMixDetailView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerManager
     let mix: GeneratedMix
+    @State private var enrichedMix: GeneratedMix? = nil
+    @State private var enriching = false
+    @State private var enrichFailed = false
+
+    private var displayMix: GeneratedMix { enrichedMix ?? mix }
 
     var body: some View {
         List {
             header.plainRow()
-            ForEach(mix.tracks) { track in
-                Button { player.play(track, in: mix.tracks) } label: {
+            ForEach(displayMix.tracks) { track in
+                Button { player.play(track, in: displayMix.tracks) } label: {
                     HStack(spacing: 12) {
                         JacketView(track: track, size: 44, radius: 5)
                         VStack(alignment: .leading, spacing: 2) {
@@ -247,16 +253,42 @@ struct GeneratedMixDetailView: View {
         .scrollContentBackground(.hidden)
         .background(ScreenBackground())
         .navigationBarTitleDisplayMode(.inline)
+        .task { await enrichIfNeeded() }
+    }
+
+    private var mixDescription: String {
+        if displayMix.enriched { return "よく聴く曲＋似た新しい曲" }
+        if enriching { return "似た新しい曲を探しているよ" }
+        if enrichFailed { return "ライブラリの曲から（新しい曲を取得できなかった）" }
+        return "履歴から自動生成"
+    }
+
+    /// 棚で未取得だった場合、詳細を開いた時点でライブラリ外の曲を混ぜる。
+    /// On Repeat（seedTracksなし・繰り返し聴いた曲）は対象外。
+    private func enrichIfNeeded() async {
+        guard !mix.enriched, enrichedMix == nil, !mix.seedTracks.isEmpty,
+              AppSettings.canFetchRecommendations else {
+            if !mix.enriched, !mix.seedTracks.isEmpty { enrichFailed = true }
+            return
+        }
+        enriching = true
+        defer { enriching = false }
+        if let enriched = await RecommendationService.enrich(
+            mix, libraryTracks: library.tracks) {
+            enrichedMix = enriched
+        } else {
+            enrichFailed = true
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             ZStack(alignment: .bottomLeading) {
                 LinearGradient(
-                    colors: [Color(hue: mix.hue, saturation: 0.65, brightness: 0.75),
-                             Color(hue: mix.hue + 0.06, saturation: 0.7, brightness: 0.35)],
+                    colors: [Color(hue: displayMix.hue, saturation: 0.65, brightness: 0.75),
+                             Color(hue: displayMix.hue + 0.06, saturation: 0.7, brightness: 0.35)],
                     startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: mix.iconName)
+                Image(systemName: displayMix.iconName)
                     .font(.system(size: 44, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
                     .padding(18)
@@ -266,19 +298,19 @@ struct GeneratedMixDetailView: View {
             .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
             .frame(maxWidth: .infinity)
 
-            Text(mix.title)
+            Text(displayMix.title)
                 .font(.system(size: 28, weight: .bold)).tracking(-0.3)
                 .foregroundStyle(.white)
-            Text(mix.reason)
+            Text(displayMix.reason)
                 .font(.system(size: 13)).foregroundStyle(Theme.sub)
-            Text("\(mix.tracks.count)曲 ・ 履歴から自動生成")
+            Text("\(displayMix.tracks.count)曲 ・ \(mixDescription)")
                 .font(.system(size: 13)).foregroundStyle(Theme.sub)
             HStack(spacing: 20) {
                 Button {
                     Haptics.selection()
                     player.shuffle = true
-                    if let first = mix.tracks.randomElement() {
-                        player.play(first, in: mix.tracks)
+                    if let first = displayMix.tracks.randomElement() {
+                        player.play(first, in: displayMix.tracks)
                     }
                 } label: {
                     Image(systemName: "shuffle")
@@ -286,12 +318,12 @@ struct GeneratedMixDetailView: View {
                         .foregroundStyle(player.shuffle ? Theme.green : .white)
                         .frame(width: 44, height: 44).expandedHitArea(8)
                 }
-                .disabled(mix.tracks.isEmpty)
+                .disabled(displayMix.tracks.isEmpty)
                 Spacer()
                 Button {
                     Haptics.light()
-                    if let first = mix.tracks.first {
-                        player.play(first, in: mix.tracks)
+                    if let first = displayMix.tracks.first {
+                        player.play(first, in: displayMix.tracks)
                     }
                 } label: {
                     ZStack {
@@ -301,7 +333,7 @@ struct GeneratedMixDetailView: View {
                     }
                     .expandedHitArea(8)
                 }
-                .disabled(mix.tracks.isEmpty)
+                .disabled(displayMix.tracks.isEmpty)
             }
         }
         .padding(.bottom, 8)
@@ -617,11 +649,14 @@ struct PlaylistEnhanceSection: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerManager
     let playlist: Playlist
-    @AppStorage("enhanceEnabled") private var enhanceEnabled = true
-    @State private var suggestions: [Track] = []
+    @Binding var enhanceEnabled: Bool
+    @Binding var suggestions: [Track]
     @State private var loading = false
     @State private var loaded = false
     @State private var addedIDs: Set<UUID> = []
+    /// 既に出したおすすめ（更新で別曲を出すため除外する）
+    @State private var seenKeys: Set<String> = []
+    @State private var refreshCount = 0
 
     var body: some View {
         Group {
@@ -629,10 +664,32 @@ struct PlaylistEnhanceSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("おすすめを追加")
                         .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                    Text("このプレイリストに合いそうな曲")
+                    Text(enhanceEnabled
+                         ? "再生するとキューの続きにも入るよ"
+                         : "このプレイリストに合いそうな曲")
                         .font(.system(size: 12)).foregroundStyle(Theme.sub)
                 }
                 Spacer()
+                if enhanceEnabled {
+                    Button {
+                        Haptics.selection()
+                        Task { await load(refresh: true) }
+                    } label: {
+                        if loading {
+                            ProgressView().tint(.white)
+                                .frame(width: 44, height: 44)
+                        } else {
+                            Label("更新", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.green)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(loading)
+                    .accessibilityLabel("おすすめを更新")
+                }
                 Toggle("", isOn: $enhanceEnabled)
                     .labelsHidden()
                     .tint(Theme.green)
@@ -661,8 +718,15 @@ struct PlaylistEnhanceSection: View {
             if enhanceEnabled { await load() }
         }
         .onChange(of: enhanceEnabled) { _, enabled in
-            if enabled, !loaded {
-                Task { await load() }
+            if enabled {
+                if !loaded {
+                    Task { await load() }
+                } else {
+                    appendSuggestionsToQueueIfPlayingPlaylist()
+                }
+            } else {
+                // OFFにしたら、キュー末尾のおすすめ曲も外す
+                player.removeFromUpcoming(suggestions)
             }
         }
     }
@@ -674,7 +738,10 @@ struct PlaylistEnhanceSection: View {
         }
         let added = addedIDs.contains(track.id) || inPlaylist
         return HStack(spacing: 12) {
-            Button { player.play(track, in: [track]) } label: {
+            Button {
+                let queueTracks = library.tracks(in: playlist) + suggestions
+                player.play(track, in: queueTracks)
+            } label: {
                 HStack(spacing: 12) {
                     JacketView(track: track, size: 44, radius: 5)
                     VStack(alignment: .leading, spacing: 2) {
@@ -725,26 +792,53 @@ struct PlaylistEnhanceSection: View {
         .fullRowHitArea(minHeight: 58)
     }
 
-    private func load() async {
+    private func load(refresh: Bool = false) async {
         guard !loading else { return }
         loading = true
         defer { loading = false; loaded = true }
+        if refresh { refreshCount += 1 }
         let current = library.tracks(in: playlist)
-        var result = RecommendationService.enhanceLocal(
-            playlistTracks: current, tracks: library.tracks, history: library.history)
-        if AppSettings.canFetchRecommendations, let seed = current.first {
-            let related = await YouTubeMusicService.radioTracks(for: seed)
-            let existing = Set((current + result).map {
-                $0.title.lowercased() + "\u{1}" + $0.artist.lowercased()
-            })
-            let fresh = related.filter { track in
-                !existing.contains(
-                    track.title.lowercased() + "\u{1}" + track.artist.lowercased())
+        let playlistKeys = Set(current.map(RecommendationService.trackKey))
+        // 更新時は既出を除外して別曲を出す。種曲も回して変える。
+        let exclude = playlistKeys.union(refresh ? seenKeys : [])
+        var result: [Track] = []
+        if AppSettings.canFetchRecommendations, !current.isEmpty {
+            let seedStart = refreshCount * 2 % current.count
+            let seeds = (0..<min(2, current.count)).map {
+                current[(seedStart + $0) % current.count]
             }
-            result += Array(fresh.prefix(5))
+            var seen = Set<String>()
+            for seed in seeds {
+                for track in await YouTubeMusicService.radioTracks(for: seed) {
+                    let key = RecommendationService.trackKey(track)
+                    guard !exclude.contains(key), seen.insert(key).inserted
+                    else { continue }
+                    result.append(track)
+                }
+                if result.count >= 12 { break }
+            }
         }
+        if result.count < 10 {
+            let local = RecommendationService.enhanceLocal(
+                playlistTracks: current, tracks: library.tracks,
+                history: library.history)
+                .filter { !exclude.contains(RecommendationService.trackKey($0)) }
+                .shuffled()
+            for track in local where result.count < 10 {
+                if !result.contains(where: { $0.id == track.id }) {
+                    result.append(track)
+                }
+            }
+        }
+        // 既出除外で空になったら、除外なしで取り直して空表示にしない
+        if result.isEmpty, refresh {
+            seenKeys = []
+            loading = false
+            await load()
+            return
+        }
+        result = Array(result.prefix(12))
         // ジャケットURLが無いおすすめはiTunes JP候補で補完する
-        // （表示側JacketViewがURLから取得・キャッシュする）
         suggestions = await withTaskGroup(of: (Int, Track).self) { group in
             for (index, track) in result.enumerated() {
                 group.addTask {
@@ -766,6 +860,19 @@ struct PlaylistEnhanceSection: View {
             var enriched = result
             for await (index, track) in group { enriched[index] = track }
             return enriched
+        }
+        seenKeys.formUnion(suggestions.map(RecommendationService.trackKey))
+        if enhanceEnabled { appendSuggestionsToQueueIfPlayingPlaylist() }
+    }
+
+    /// このプレイリストを再生中なら、おすすめをキューの続きに足す。
+    private func appendSuggestionsToQueueIfPlayingPlaylist() {
+        guard let current = player.current,
+              library.tracks(in: playlist).contains(where: { $0.id == current.id })
+        else { return }
+        let added = player.appendToQueueEnd(suggestions)
+        if added > 0 {
+            player.showQueueMessage("おすすめを\(added)曲、キューの続きに入れたよ")
         }
     }
 }

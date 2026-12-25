@@ -81,10 +81,14 @@ struct QueueView: View {
                 } else {
                     ForEach(Array(player.upcomingTracks.enumerated()),
                             id: \.offset) { index, track in
-                        Button { player.playUpcoming(at: index) } label: {
-                            TrackRow(track: track)
+                        TrackRow(track: track)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            // 並び替えモード中は再生しない（誤タップ防止）。
+                            // スワイプ操作はタップとして扱われない。
+                            guard editMode != .active else { return }
+                            player.playUpcoming(at: index)
                         }
-                        .buttonStyle(.plain)
                         .plainRow()
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
@@ -93,6 +97,7 @@ struct QueueView: View {
                             } label: {
                                 Label("キューから外す", systemImage: "minus.circle")
                             }
+                            .tint(.red)
                         }
                         .contextMenu {
                             Button { Haptics.selection(); player.playNext(track) } label: {
@@ -141,11 +146,7 @@ struct QueueView: View {
                     .plainRow()
             } else {
                 ForEach(library.history) { entry in
-                    Button {
-                        let track = library.track(for: entry)
-                        player.play(track, in: [track])
-                    } label: {
-                        HStack(spacing: 12) {
+                    HStack(spacing: 12) {
                             JacketView(track: entry.snapshotTrack, size: 44, radius: 5)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.title)
@@ -165,10 +166,13 @@ struct QueueView: View {
                                      : "\(Int(entry.completionRate * 100))%再生")
                                     .font(.system(size: 11)).foregroundStyle(Theme.sub)
                             }
-                        }
-                        .fullRowHitArea(minHeight: 58)
                     }
-                    .buttonStyle(.plain)
+                    .fullRowHitArea(minHeight: 58)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        let track = library.track(for: entry)
+                        player.play(track, in: [track])
+                    }
                     .plainRow()
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(role: .destructive) {
@@ -176,6 +180,7 @@ struct QueueView: View {
                         } label: {
                             Label("履歴から消す", systemImage: "trash")
                         }
+                        .tint(.red)
                     }
                 }
             }

@@ -479,6 +479,7 @@ struct LikedSongsView: View {
                         } label: {
                             Label("お気に入りから外す", systemImage: "heart.slash")
                         }
+                        .tint(.red)
                     }
                     .contextMenu { TrackMenu(track: track) }
                 }

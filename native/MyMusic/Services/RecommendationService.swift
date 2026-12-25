@@ -8,6 +8,10 @@ struct GeneratedMix: Identifiable, Hashable {
     var iconName: String
     var hue: Double
     var tracks: [Track]
+    /// ライブラリ外のおすすめ曲を混ぜ済みか（falseはローカル生成のみ）
+    var enriched: Bool = false
+    /// 新規曲取得の種にする曲（よく聴く曲）
+    var seedTracks: [Track] = []
 }
 
 /// 聴取統計（Listening stats / Wrapped）
@@ -133,7 +137,8 @@ enum RecommendationService {
                 reason: "「\(artist)」をよく聴いているから",
                 iconName: "sun.max.fill",
                 hue: list.first?.hue ?? 0.35,
-                tracks: list))
+                tracks: list,
+                seedTracks: Array(poolSorted.filter { $0.artist == artist }.prefix(3))))
         }
         return mixes
     }
@@ -147,6 +152,10 @@ enum RecommendationService {
         let pool = fresh.count >= 5 ? fresh : tracks
         guard pool.count >= 3 else { return nil }
         let list = Array(seededShuffle(pool, seedString: "discover-\(weekKey())").prefix(30))
+        let score = scores(tracks: tracks, history: history)
+        let seeds = Array(tracks.sorted {
+            (score[$0.id] ?? 0) > (score[$1.id] ?? 0)
+        }.prefix(3))
         let topArtist = artistWeights(history: history).first?.artist
         return GeneratedMix(
             id: "discover-\(weekKey())",
@@ -155,7 +164,8 @@ enum RecommendationService {
                 ?? "まだ聴いていない曲から",
             iconName: "sparkles",
             hue: 0.75,
-            tracks: list)
+            tracks: list,
+            seedTracks: seeds)
     }
 
     // MARK: - daylist（時間帯×曜日）
@@ -207,7 +217,8 @@ enum RecommendationService {
             reason: "\(weekdayName)の\(bucket.name)に聴いている曲から",
             iconName: "clock.fill",
             hue: 0.55,
-            tracks: list)
+            tracks: list,
+            seedTracks: Array(ranked.prefix(3)))
     }
 
     // MARK: - On Repeat（直近30日で繰り返し聴いた曲）
@@ -235,6 +246,58 @@ enum RecommendationService {
             iconName: "repeat",
             hue: 0.05,
             tracks: list)
+    }
+
+    // MARK: - 新規曲ブレンド（Daily Mix等をライブラリ並べ直しにしない）
+
+    static func trackKey(_ track: Track) -> String {
+        track.title.lowercased() + "\u{1}" + track.artist.lowercased()
+    }
+
+    /// 既知曲と新規曲を比率で混ぜる。先頭は既知曲（種アーティスト等）を置く。
+    static func blend(known: [Track], fresh: [Track], total: Int = 30,
+                      knownRatio: Double = 0.3, seedString: String) -> [Track] {
+        let knownCount = min(known.count, max(1, Int((Double(total) * knownRatio).rounded())))
+        let knownPart = Array(seededShuffle(known, seedString: seedString + "-known")
+            .prefix(knownCount))
+        let freshPart = Array(fresh.prefix(max(0, total - knownPart.count)))
+        var result: [Track] = []
+        var ki = 0, fi = 0
+        // 既知1曲に対して新規2〜3曲のペースで交互に置く
+        while ki < knownPart.count || fi < freshPart.count {
+            if ki < knownPart.count { result.append(knownPart[ki]); ki += 1 }
+            for _ in 0..<2 where fi < freshPart.count {
+                result.append(freshPart[fi]); fi += 1
+            }
+        }
+        return Array(result.prefix(total))
+    }
+
+    /// 種曲のYTMラジオからライブラリ外の曲を取り、既知3割・新規7割で混ぜる。
+    /// 取得できなければnil（呼び出し側はローカル生成のまま・説明文で正直に出す）。
+    static func enrich(_ mix: GeneratedMix, libraryTracks: [Track]) async -> GeneratedMix? {
+        guard AppSettings.canFetchRecommendations, !mix.enriched else { return nil }
+        let seeds = mix.seedTracks.isEmpty
+            ? Array(mix.tracks.prefix(2)) : Array(mix.seedTracks.prefix(2))
+        guard !seeds.isEmpty else { return nil }
+        let libraryKeys = Set(libraryTracks.map(trackKey))
+        var seen = Set<String>()
+        var fresh: [Track] = []
+        for seed in seeds {
+            for track in await YouTubeMusicService.radioTracks(for: seed) {
+                let key = trackKey(track)
+                guard !libraryKeys.contains(key), seen.insert(key).inserted
+                else { continue }
+                fresh.append(track)
+            }
+            if fresh.count >= 25 { break }
+        }
+        guard fresh.count >= 5 else { return nil }
+        var result = mix
+        result.tracks = blend(known: mix.tracks, fresh: fresh,
+                              seedString: mix.id + "-" + dayKey())
+        result.enriched = true
+        return result
     }
 
     // MARK: - Enhance候補（ローカル分）
